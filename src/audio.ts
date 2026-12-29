@@ -16,6 +16,8 @@ export interface AudioState {
   boost: number;
   paused: boolean;
   inRace: boolean;
+  /** 0..1 roadside crowd proximity / excitement for the ambient cheer bed. */
+  crowdLevel: number;
 }
 
 export class SoundEngine {
@@ -30,6 +32,7 @@ export class SoundEngine {
   private intakeGain!: GainNode; private intakeFilter!: BiquadFilterNode;
   private surfGain!: GainNode; private surfFilter!: BiquadFilterNode;
   private windGain!: GainNode; private windFilter!: BiquadFilterNode;
+  private crowdGain!: GainNode; private crowdFilterA!: BiquadFilterNode; private crowdFilterB!: BiquadFilterNode;
   private turboOsc!: OscillatorNode; private turboGain!: GainNode;
   private padOscs: OscillatorNode[] = []; private padGain!: GainNode; private padFilter!: BiquadFilterNode;
   private musicTimer: number | null = null;
@@ -97,6 +100,19 @@ export class SoundEngine {
       this.windFilter = ctx.createBiquadFilter(); this.windFilter.type = 'lowpass'; this.windFilter.frequency.value = 400; this.windFilter.Q.value = 0.4;
       this.windGain = ctx.createGain(); this.windGain.gain.value = 0.0001;
       wind.connect(this.windFilter); this.windFilter.connect(this.windGain); this.windGain.connect(this.sfx); wind.start();
+
+      // ---- roadside crowd ambience (two band-limited noise layers) ----
+      this.crowdGain = ctx.createGain(); this.crowdGain.gain.value = 0.0001;
+      this.crowdGain.connect(this.sfx);
+      this.crowdFilterA = ctx.createBiquadFilter(); this.crowdFilterA.type = 'bandpass'; this.crowdFilterA.frequency.value = 520; this.crowdFilterA.Q.value = 0.55;
+      this.crowdFilterB = ctx.createBiquadFilter(); this.crowdFilterB.type = 'bandpass'; this.crowdFilterB.frequency.value = 1250; this.crowdFilterB.Q.value = 0.7;
+      const crowdSrcA = ctx.createBufferSource(); crowdSrcA.buffer = buf; crowdSrcA.loop = true; crowdSrcA.playbackRate.value = 0.84;
+      const crowdSrcB = ctx.createBufferSource(); crowdSrcB.buffer = buf; crowdSrcB.loop = true; crowdSrcB.playbackRate.value = 1.31;
+      const cgA = ctx.createGain(); cgA.gain.value = 0.58;
+      const cgB = ctx.createGain(); cgB.gain.value = 0.42;
+      crowdSrcA.connect(this.crowdFilterA); this.crowdFilterA.connect(cgA); cgA.connect(this.crowdGain);
+      crowdSrcB.connect(this.crowdFilterB); this.crowdFilterB.connect(cgB); cgB.connect(this.crowdGain);
+      crowdSrcA.start(); crowdSrcB.start();
 
       // ---- turbo whistle ----
       this.turboOsc = ctx.createOscillator(); this.turboOsc.type = 'sine'; this.turboOsc.frequency.value = 2000;
@@ -204,13 +220,20 @@ export class SoundEngine {
     set(this.windFilter.frequency, 260 + speedN * 900, 0.1);
     set(this.windGain.gain, s.paused ? 0.004 : Math.pow(Math.min(1, speedN), 2.0) * 0.12, 0.08);
 
+    // crowd ambience swells near barriers, start and finish
+    const crowd = Math.max(0, Math.min(1, s.crowdLevel || 0));
+    const crowdVol = s.paused ? 0.0001 : (crowd > 0.01 ? 0.035 + crowd * 0.135 : 0.0001);
+    set(this.crowdGain.gain, crowdVol, 0.18);
+    set(this.crowdFilterA.frequency, 500 + crowd * 360, 0.15);
+    set(this.crowdFilterB.frequency, 1050 + crowd * 900, 0.15);
+
     // turbo
     set(this.turboOsc.frequency, 1500 + s.boost * 2500 + rpm * 0.12, 0.05);
     set(this.turboGain.gain, s.paused ? 0.0001 : s.boost * load * 0.016, 0.06);
 
     if (!s.inRace) {
       set(this.engGain.gain, 0.0001, 0.2); set(this.intakeGain.gain, 0.0001, 0.2); set(this.surfGain.gain, 0.0001, 0.2);
-      set(this.windGain.gain, 0.0001, 0.2); set(this.turboGain.gain, 0.0001, 0.2);
+      set(this.windGain.gain, 0.0001, 0.2); set(this.turboGain.gain, 0.0001, 0.2); set(this.crowdGain.gain, 0.0001, 0.2);
       set(this.music.gain, this.volMusic, 0.4);
       set(this.sfx.gain, this.volSfx, 0.08);
       return;
@@ -259,6 +282,33 @@ export class SoundEngine {
     this.tone(88, 0.16, 0.22 * s, 'sine', 0, 45);
     this.burst(420, 0.5, 0.14, 0.2 * s);
   }
+  /** Procedural crowd cheer swell (filtered-noise roar with rising formants). */
+  crowdCheer(strength = 1) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const s = Math.max(0, Math.min(1.5, strength));
+    const dur = 1.35 + s * 0.95;
+    const bases = [420, 760, 1280];
+    const peaks = [0.16, 0.135, 0.085];
+    for (let layer = 0; layer < 3; layer++) {
+      const src = ctx.createBufferSource(); src.buffer = this.noiseBuffer; src.loop = true;
+      src.playbackRate.value = 0.68 + layer * 0.27;
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.62 + layer * 0.14;
+      const base = bases[layer];
+      f.frequency.setValueAtTime(base * 0.72, t);
+      f.frequency.linearRampToValueAtTime(base * 1.55, t + 0.22);
+      f.frequency.exponentialRampToValueAtTime(Math.max(40, base * 0.85), t + dur);
+      const g = ctx.createGain();
+      const peak = Math.max(0.0002, peaks[layer] * s * this.volSfx);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(peak, t + 0.16 + layer * 0.03);
+      g.gain.setValueAtTime(peak, t + dur * 0.36);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(f); f.connect(g); g.connect(this.sfx);
+      src.start(t); src.stop(t + dur + 0.05);
+    }
+  }
+
   beep(freq = 660, dur = 0.14, gain = 0.14) { this.tone(freq, dur, gain, 'square'); this.tone(freq * 2, dur * 0.8, gain * 0.35, 'sine'); }
   finishChime() { this.tone(660, 0.45, 0.16, 'triangle'); this.tone(880, 0.55, 0.16, 'triangle', 0.13); this.tone(1320, 0.75, 0.12, 'triangle', 0.26); }
   click() { this.tone(1200, 0.035, 0.05, 'sine'); }

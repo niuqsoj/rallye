@@ -96,6 +96,21 @@ fn fbm5(p0: vec2f) -> f32 {
   return s;
 }
 
+fn ridge4(p0: vec2f) -> f32 {
+  var p = p0;
+  var s = 0.0;
+  var a = 0.5;
+  var norm = 0.0;
+  for (var i = 0; i < 4; i = i + 1) {
+    let n = 1.0 - abs(vnoise(p) * 2.0 - 1.0);
+    s = s + n * n * a;
+    norm = norm + a;
+    a = a * 0.5;
+    p = p * 2.07 + vec2f(13.7, 7.1);
+  }
+  return s / norm;
+}
+
 // ---------------------------------------------------------------------------
 // Sky / environment
 // ---------------------------------------------------------------------------
@@ -164,6 +179,44 @@ fn skyFull(dir0: vec3f) -> vec3f {
   let disc = smoothstep(0.99972, 0.99992, sd);
   col += sunCol * disc * 18.0;
   col += sunCol * pow(sd, 600.0) * 1.2;
+
+  // Distant mountain silhouettes layered into the sky for depth beyond the terrain mesh.
+  if (dir.y > -0.05 && dir.y < 0.36) {
+    let az = normalize(vec2f(dir.x, dir.z) + vec2f(0.00001, 0.0));
+    let sunXZ = normalize(vec2f(sunDir.x, sunDir.z) + vec2f(0.00001, 0.0));
+    let sunAz = max(dot(az, sunXZ), 0.0);
+    let hor = frame.skyHorizonSharp.rgb;
+    let fogC = frame.fogColorDensity.rgb;
+    let zen = frame.skyZenithCloud.rgb;
+    let snowCapAllowed = select(select(0.0, 1.0, frame.stageParams.x > 1.5), 0.75, frame.stageParams.x < 0.5);
+
+    // Far range: tall, hazy, snow-dusted crest.
+    let rFar = ridge4(az * 2.35 + vec2f(13.7, 4.9)) * 0.62 + ridge4(az * 6.1 - vec2f(3.3, 8.2)) * 0.38;
+    let hFar = mix(0.042, 0.18, rFar);
+    let coverFar = smoothstep(hFar + 0.004, hFar - 0.007, dir.y) * smoothstep(-0.035, 0.012, dir.y);
+    if (coverFar > 0.001) {
+      let depthFar = clamp(dir.y / max(hFar, 0.001), 0.0, 1.0);
+      let lightFar = 0.4 + 0.6 * pow(sunAz, 1.5);
+      var farCol = mix(mix(fogC, hor, 0.35) * 0.58, mix(fogC, vec3f(0.19, 0.25, 0.36), 0.45) * 0.82, depthFar * 0.42);
+      farCol = farCol * (0.76 + 0.38 * lightFar);
+      let capNoise = fbm4(az * 9.0 + vec2f(2.7, 5.1)) * 0.075 + 0.045;
+      let snowAmt = smoothstep(hFar - capNoise, hFar - capNoise * 0.22, dir.y) * snowCapAllowed;
+      farCol = mix(farCol, mix(vec3f(0.76, 0.81, 0.9), hor, 0.45) * (0.78 + 0.3 * lightFar), snowAmt * 0.72);
+      col = mix(col, farCol, coverFar * 0.92);
+    }
+
+    // Nearer foothills: darker, lower ridge line.
+    let rNear = ridge4(az * 4.2 - vec2f(7.1, 2.6)) * 0.58 + ridge4(az * 9.3 + vec2f(5.7, 11.2)) * 0.42;
+    let hNear = mix(0.018, 0.102, rNear);
+    let coverNear = smoothstep(hNear + 0.003, hNear - 0.006, dir.y) * smoothstep(-0.035, 0.01, dir.y);
+    if (coverNear > 0.001) {
+      let depthNear = clamp(dir.y / max(hNear, 0.001), 0.0, 1.0);
+      let lightNear = 0.36 + 0.64 * pow(sunAz, 1.2);
+      var nearCol = mix(mix(fogC, vec3f(0.15, 0.18, 0.21), 0.48) * 0.68, zen * 0.55 + fogC * 0.28, depthNear * 0.4);
+      nearCol = nearCol * (0.74 + 0.44 * lightNear);
+      col = mix(col, nearCol, coverNear * 0.94);
+    }
+  }
 
   // horizon haze
   let hazeAmt = 1.0 - smoothstep(0.0, 0.09, abs(dir.y));

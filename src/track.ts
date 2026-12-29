@@ -548,17 +548,37 @@ export class Track {
     // with distance from the road corridor (no artificial walls beside the road).
     let h = this.planeA * x + this.planeB * z + this.planeC - 3;
     const near = smoothstep(12, 110, distRoad);
-    h += (fbm2(x * f, z * f, 5, sd) - 0.5) * 2 * t.macroAmp * (0.28 + 0.72 * near);
-    h += (fbm2(x * f * 3.1 + 40, z * f * 3.1 - 20, 3, sd + 77) - 0.5) * 2 * t.rough * (0.5 + 0.5 * near);
-    const rdg = ridged2(x * f * 0.62 + 7.3, z * f * 0.62 - 3.1, 5, sd + 13);
     const outF = smoothstep(45, 300, distRoad);
-    h += (rdg - 0.46) * t.ridgeAmp * (0.32 + 0.68 * outF);
-    h += smoothstep(65, 430, distRoad) * t.outlandRise * (0.55 + 0.45 * rdg);
+
+    // Domain warp bends the mountain ridges away from the value-noise grid so
+    // the skyline stops stamping out the same tooth-like peaks.
+    const wf = f * 0.42;
+    const wx = x + (fbm2(x * wf + 3.1, z * wf + 8.7, 4, sd + 201) - 0.5) * 470;
+    const wz = z + (fbm2(x * wf - 11.4, z * wf + 2.6, 4, sd + 307) - 0.5) * 470;
+
+    h += (fbm2(wx * f, wz * f, 5, sd) - 0.5) * 2 * t.macroAmp * (0.28 + 0.72 * near);
+    h += (fbm2(wx * f * 2.9 + 40, wz * f * 2.9 - 20, 3, sd + 77) - 0.5) * 2 * t.rough * (0.46 + 0.54 * near);
+
+    // Two ridge families: the primary massif and a cross-range rotated ~47°,
+    // blended by a low-frequency mask with its own height variation.
+    const massif = fbm2(x * f * 0.33 + 21.7, z * f * 0.33 - 14.2, 3, sd + 401);
+    const r1 = ridged2(wx * f * 0.58 + 7.3, wz * f * 0.58 - 3.1, 5, sd + 13);
+    const ca = 0.681998, sa = 0.731354;
+    const rx = x * ca - z * sa, rz = x * sa + z * ca;
+    const r2 = ridged2(rx * f * 1.04 + 2.4, rz * f * 1.04 + 9.8, 4, sd + 53);
+    const blend = smoothstep(0.34, 0.68, massif);
+    const rdg = lerp(r1, r2, 0.18 + 0.52 * blend);
+    const heightVar = 0.8 + 0.4 * fbm2(x * f * 0.8 + 51.3, z * f * 0.8 - 27.9, 2, sd + 601);
+    h += (rdg - 0.46) * t.ridgeAmp * (0.32 + 0.68 * outF) * heightVar;
+    h += smoothstep(65, 430, distRoad) * t.outlandRise * (0.48 + 0.52 * rdg) * (0.72 + 0.56 * blend);
+
     if (this.def.id === 'alpine') {
-      h += (ridged2(x * f * 1.45 + 1.7, z * f * 1.45 + 9.2, 4, sd + 31) - 0.42) * t.ridgeAmp * 0.4 * smoothstep(40, 220, distRoad);
-    }
-    if (this.def.id === 'forest') {
-      h += (fbm2(x * f * 2.4 - 11, z * f * 2.4 + 5, 3, sd + 9) - 0.5) * t.macroAmp * 0.35 * near;
+      h += (ridged2(rx * f * 1.45 + 1.7, rz * f * 1.45 + 9.2, 4, sd + 31) - 0.42) * t.ridgeAmp * 0.38 *
+        smoothstep(40, 230, distRoad) * (0.62 + 0.38 * massif);
+    } else if (this.def.id === 'forest') {
+      h += (fbm2(wx * f * 2.4 - 11, wz * f * 2.4 + 5, 3, sd + 9) - 0.5) * t.macroAmp * 0.35 * near;
+    } else {
+      h += (ridged2(rx * f * 0.82 + 17.3, rz * f * 0.82 - 5.2, 4, sd + 67) - 0.45) * t.ridgeAmp * 0.32 * smoothstep(55, 260, distRoad);
     }
     return h;
   }

@@ -116,6 +116,7 @@ export class Game {
   fullscreen = false;
   fullscreenError = '';
   muted = false;
+  private reduceMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   // world / race
   worldCache = new Map<StageId, WorldEntry>();
@@ -175,7 +176,11 @@ export class Game {
     this.ui = new GameUI(this);
     this.cam.mode = this.settings.camera;
     this.cam.baseFov = this.settings.fov;
-    this.cam.shakeAmount = this.settings.shake;
+    this.cam.shakeAmount = this.settings.shake * this.shakeScale();
+    try {
+      const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+      rm?.addEventListener?.('change', (ev) => { this.reduceMotion = ev.matches; });
+    } catch { /* older browsers */ }
 
     this.renderer.onError = (msg) => { this.errorMessage = msg; this.screen = 'error'; this.input.setCapturing(false); this.ui.render(); };
     window.addEventListener('resize', () => this.onResize());
@@ -363,12 +368,13 @@ export class Game {
     this.vehicle.resetToTrack(track, 8.5, 0);
     this.vehicle.consumeEvents();
     this.cam = new DrivingCamera();
-    this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake; this.cam.mode = this.settings.camera;
+    this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake * this.shakeScale(); this.cam.mode = this.settings.camera;
     this.particles.budget = QUALITIES[this.settings.quality].particleBudget;
     this.particles.clear();
     resetAutopilot(this.vehicle);
     this.race = this.freshRace();
     this.simAccum = 0;
+    this.cheerCooldown = 0;
     // finish gantry lights
     const c = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
     track.centerAt(track.finishS, c);
@@ -591,10 +597,27 @@ export class Game {
     return { visible: false, go: false, text: '', lights: 0 };
   }
 
+  /** Reduce camera shake dramatically when the OS asks for reduced motion. */
+  private shakeScale(): number { return this.reduceMotion ? 0.15 : 1; }
+
+  private crowdLevelAt(s: number): number {
+    const tr = this.track;
+    if (!tr) return 0;
+    const ss = tr.samples;
+    if (!ss.length) return 0;
+    const sm = ss[clamp(Math.round(s), 0, ss.length - 1)];
+    let lvl = (sm.barrierL || sm.barrierR) ? 0.78 : 0;
+    const start = Math.max(0, s - tr.startS);
+    if (start < 55) lvl = Math.max(lvl, 0.35 + 0.6 * (1 - start / 55));
+    const toFin = tr.finishS - s;
+    if (toFin > -25 && toFin < 95) lvl = Math.max(lvl, 0.55 + 0.45 * clamp(1 - Math.abs(toFin) / 95, 0, 1));
+    return clamp(lvl, 0, 1);
+  }
+
   private audioState(): AudioState {
     const v = this.vehicle, tr = this.track;
     if (this.screen !== 'race' || !v || !tr) {
-      return { rpm: 900, throttle: 0, speed: 0, gear: 1, surface: 'tarmac', zone: 0, slipRear: 0, slipFront: 0, airborne: false, braking: 0, shifting: false, boost: 0, paused: false, inRace: false };
+      return { rpm: 900, throttle: 0, speed: 0, gear: 1, surface: 'tarmac', zone: 0, slipRear: 0, slipFront: 0, airborne: false, braking: 0, shifting: false, boost: 0, paused: false, inRace: false, crowdLevel: 0 };
     }
     const tel = v.telemetry;
     const ws = v.wheelSurface[2];
@@ -603,6 +626,7 @@ export class Game {
       zone: v.wheelContact[2] ? ws.zone : (v.wheelContact[0] ? v.wheelSurface[0].zone : 2),
       slipRear: tel.slipRear, slipFront: tel.slipFront, airborne: tel.airborne, braking: v.brake,
       shifting: tel.shifting, boost: v.boost, paused: this.paused || this.settingsOpen, inRace: true,
+      crowdLevel: this.crowdLevelAt(tel.s),
     };
   }
 
@@ -703,6 +727,7 @@ export class Game {
         // GO!
         race.phase = 'racing'; race.goT = 0.95; race.elapsed = 0; race.countdownLast = 0;
         this.audio.beep(920, 0.3, 0.2);
+        this.audio.crowdCheer(0.65); this.cheerCooldown = 4.5;
         v.v = [0, 0, 0]; v.w = [0, 0, 0];
         for (let i = 0; i < 4; i++) { v.wheelOmega[i] = 0; }
         race.wheelSpin = [0, 0, 0, 0];
@@ -786,6 +811,7 @@ export class Game {
         if (v.s >= tr.finishS && race.elapsed > 4) {
           race.finished = true; race.finishTime = race.elapsed; race.phase = 'coasting'; race.coastT = 1.7;
           this.audio.finishChime();
+          this.audio.crowdCheer(1.0);
           if (v.gear < 0) { v.gear = 1; }
         }
       } else if (race.phase === 'coasting') {
@@ -796,6 +822,16 @@ export class Game {
       steps++;
     }
 
+    this.cheerCooldown = Math.max(0, this.cheerCooldown - dt);
+    if (race.phase === 'racing' && !race.finished && this.cheerCooldown <= 0) {
+      const speed = Math.abs(v.telemetry.speed);
+      const lvl = this.crowdLevelAt(v.telemetry.s);
+      if (speed > 9 && lvl > 0.55) {
+        this.audio.crowdCheer(0.45 + Math.min(0.45, speed / 42));
+        this.cheerCooldown = 6.5;
+      }
+    }
+
     // visual wheel spin accumulation (GLB order is FL, FR, RL, RR = physics FR, FL, RR, RL)
     const map = [1, 0, 3, 2];
     for (let i = 0; i < 4; i++) race.wheelSpin[i] += v.wheelOmega[map[i]] * dt;
@@ -804,7 +840,7 @@ export class Game {
 
     this.lastAlpha = Math.min(1, Math.max(0, this.simAccum / FIXED_DT));
     const carI = v.visualPose(this.lastAlpha);
-    this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake;
+    this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake * this.shakeScale();
     this.currentCamera = this.cam.update(dt, carI, v.telemetry, tr, frameCollision, frameLanding, aspect, CARS[this.selection.car].views);
     this.audio.update(this.audioState());
     if (race.phase === 'done') this.finalizeStage();
@@ -998,19 +1034,34 @@ export class Game {
     this.ui.render();
   }
 
+  private photoLastX = 0;
+  private photoLastY = 0;
+
   private bindPhotoMouse() {
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (!this.photo.active) return;
+      if (!this.photo.active || (e.pointerType === 'mouse' && e.button !== 0)) return;
       this.photo.dragging = true;
+      this.photoLastX = e.clientX;
+      this.photoLastY = e.clientY;
       try { this.canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     });
     window.addEventListener('pointermove', (e) => {
       if (!this.photo.active || !this.photo.dragging) return;
-      this.photo.yaw -= e.movementX * 0.0022;
-      this.photo.pitch = clamp(this.photo.pitch - e.movementY * 0.0022, -1.35, 1.35);
+      // movementX/Y is reliable with pointer capture, but fall back to client
+      // deltas for browsers/input paths that report zero movement outside pointer lock.
+      const dx = e.movementX || (e.clientX - this.photoLastX);
+      const dy = e.movementY || (e.clientY - this.photoLastY);
+      this.photoLastX = e.clientX;
+      this.photoLastY = e.clientY;
+      if (!dx && !dy) return;
+      this.photo.yaw -= dx * 0.0022;
+      this.photo.pitch = clamp(this.photo.pitch - dy * 0.0022, -1.35, 1.35);
     });
-    window.addEventListener('pointerup', () => { this.photo.dragging = false; });
-    this.canvas.addEventListener('pointercancel', () => { this.photo.dragging = false; });
+    const stopDrag = () => { this.photo.dragging = false; };
+    window.addEventListener('pointerup', stopDrag);
+    window.addEventListener('pointercancel', stopDrag);
+    window.addEventListener('blur', stopDrag);
+    this.canvas.addEventListener('pointercancel', stopDrag);
   }
 
   private updatePhoto(dt: number) {
@@ -1151,6 +1202,7 @@ export class Game {
 
   private timeAbs = 0;
   private lastDt = 1 / 60;
+  private cheerCooldown = 0;
   private updateFrameTime(dt: number) { this.timeAbs += dt; this.lastDt = dt; }
 
   private renderNow(dt: number, forcePhoto = false) {

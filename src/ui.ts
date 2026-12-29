@@ -31,6 +31,7 @@ export class GameUI {
   private mapBg: HTMLCanvasElement | null = null;
   private mapGeom: { track: Track; w: number; h: number; dpr: number; scale: number; ox: number; oz: number } | null = null;
   private mapCtx: CanvasRenderingContext2D | null = null;
+  private lastFocusKey = '';
 
   constructor(game: Game) {
     this.game = game;
@@ -92,9 +93,9 @@ export class GameUI {
         </div>
       </div>
       <div id="pause" class="overlay hidden"></div>
-      <div id="photo-ui" class="photo-ui hidden"></div>
+      <div id="photo-ui" class="photo-ui hidden" tabindex="-1"></div>
       <div id="settings-modal" class="modal hidden"></div>
-      <div id="toast" class="toast"></div>
+      <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
       <div id="screen-error" class="screen error-screen hidden"></div>
     `;
   }
@@ -102,13 +103,12 @@ export class GameUI {
   private topbarHTML(opts: { mode?: string; subtitle?: string; showBack?: boolean } = {}) {
     const g = this.game;
     const fsLabel = t(g.fullscreen ? 'settings.fullscreen.exit' : 'settings.fullscreen.enter');
+    const brandInner = `<span class="brand-mark">R</span><div class="brand-text"><b>RALLYE</b><i>${esc(t('brand.tagline'))}</i></div>${opts.mode ? `<span class="top-mode">/ ${esc(opts.mode)}</span>` : ''}`;
     return `
       <header class="topbar">
-        <div class="brand ${opts.showBack ? 'clickable' : ''}" ${opts.showBack ? 'data-action="go-title"' : ''}>
-          <span class="brand-mark">R</span>
-          <div class="brand-text"><b>RALLYE</b><i>${esc(t('brand.tagline'))}</i></div>
-          ${opts.mode ? `<span class="top-mode">/ ${esc(opts.mode)}</span>` : ''}
-        </div>
+        ${opts.showBack
+          ? `<button type="button" class="brand clickable" data-action="go-title" aria-label="${esc(t('a11y.backMenu'))}">${brandInner}</button>`
+          : `<div class="brand">${brandInner}</div>`}
         <div class="top-actions">
           <span class="season-chip">${esc(t('brand.season'))}</span>
           <button class="pill" data-action="cycle-lang" aria-label="${t('settings.language')}: ${getLang() === 'fr' ? 'Français' : 'English'}">${getLang().toUpperCase()}</button>
@@ -118,8 +118,42 @@ export class GameUI {
       </header>`;
   }
 
+  private focusSelector(el: HTMLElement | null): string {
+    if (!el) return '';
+    if (el.id) return '#' + CSS.escape(el.id);
+    const d = el.dataset;
+    if (d.action) {
+      let s = `[data-action="${CSS.escape(d.action)}"]`;
+      if (d.act) s += `[data-act="${CSS.escape(d.act)}"]`;
+      if (d.mode) s += `[data-mode="${CSS.escape(d.mode)}"]`;
+      if (d.id) s += `[data-id="${CSS.escape(d.id)}"]`;
+      if (d.i != null) s += `[data-i="${CSS.escape(d.i)}"]`;
+      return s;
+    }
+    if (d.setting) {
+      let s = `[data-setting="${CSS.escape(d.setting)}"]`;
+      if (d.value != null) s += `[data-value="${CSS.escape(d.value)}"]`;
+      return s;
+    }
+    return '';
+  }
+
+  private visibleMatch(sel: string): HTMLElement | null {
+    if (!sel) return null;
+    const list = Array.from(this.root.querySelectorAll(sel)) as HTMLElement[];
+    for (const el of list) {
+      if (el.closest('[inert]')) continue;
+      if (el.classList.contains('hidden')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return el;
+    }
+    return null;
+  }
+
   render() {
     const g = this.game;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const prevFocusSel = activeEl && this.root.contains(activeEl) ? this.focusSelector(activeEl) : '';
     const title = $('#screen-title'), garage = $('#screen-garage'), loading = $('#screen-loading');
     const results = $('#screen-results'), error = $('#screen-error'), pause = $('#pause'), photo = $('#photo-ui');
     const hud = $('#hud');
@@ -138,6 +172,29 @@ export class GameUI {
     else if (g.screen === 'error') { error.classList.remove('hidden'); this.renderError(g.errorMessage); }
     this.renderSettings();
     if (inRace && !g.photo.active) this.renderHudStructure();
+
+    // Keep background content out of the tab order while the settings modal is open.
+    for (const el of Array.from(this.root.children) as HTMLElement[]) {
+      if (el.id === 'toast' || el.id === 'settings-modal') continue;
+      const blocked = g.settingsOpen;
+      if ((el as any).inert !== blocked) (el as any).inert = blocked;
+    }
+
+    // Preserve focus across re-renders and move it sensibly when overlays open.
+    let target = this.visibleMatch(prevFocusSel);
+    const focusKey = `${g.screen}|${g.paused && !g.settingsOpen && !g.photo.active ? 'pause' : ''}|${g.settingsOpen ? 'settings' : ''}|${g.photo.active ? 'photo' : ''}`;
+    if (!target && focusKey !== this.lastFocusKey) {
+      if (g.settingsOpen) target = this.visibleMatch('.settings-card .close');
+      else if (g.photo.active) target = this.visibleMatch('#photo-ui');
+      else if (g.screen === 'race' && g.paused) target = this.visibleMatch('#pause [data-action="resume"]');
+      else if (g.screen === 'results') target = this.visibleMatch('.results-actions .btn.primary') ?? this.visibleMatch('.results-actions .btn');
+      else if (g.screen === 'garage') target = this.visibleMatch('.garage-right .cta') ?? this.visibleMatch('.car-tab.active');
+      else if (g.screen === 'title') target = this.visibleMatch('.title-menu .menu-card');
+    }
+    this.lastFocusKey = focusKey;
+    if (target) {
+      try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+    }
   }
 
   // ------------------------------------------------------------------ title
@@ -220,13 +277,13 @@ export class GameUI {
     const carTabs = CAR_ORDER.map(id => {
       const c = CARS[id];
       const active = id === sel.car;
-      return `<button class="car-tab ${active ? 'active' : ''}" data-action="select-car" data-id="${id}">
+      return `<button class="car-tab ${active ? 'active' : ''}" data-action="select-car" data-id="${id}" aria-pressed="${active}">
         <span class="car-tab-idx">0${CAR_ORDER.indexOf(id) + 1}</span>
         <span class="car-tab-body"><b>${esc(t(c.nameKey))}</b><small>${esc(t(c.classKey))}</small></span>
         <i class="drive-badge">${esc(t('garage.drive.' + c.drive))}</i>
       </button>`;
     }).join('');
-    const liverySwatches = car.liveries.map((lv, i) => `<button class="swatch ${i === sel.livery ? 'active' : ''}" data-action="select-livery" data-i="${i}" title="${esc(t('livery.' + lv.id))}" aria-label="${esc(t('livery.' + lv.id))}">
+    const liverySwatches = car.liveries.map((lv, i) => `<button class="swatch ${i === sel.livery ? 'active' : ''}" data-action="select-livery" data-i="${i}" title="${esc(t('livery.' + lv.id))}" aria-label="${esc(t('livery.' + lv.id))}" aria-pressed="${i === sel.livery}">
         <span class="sw-p" style="background:${colorCss(lv.primary)}"></span><span class="sw-s" style="background:${colorCss(lv.secondary)}"></span><span class="sw-r" style="background:${colorCss(lv.rim)}"></span>
       </button>`).join('');
     const liveryName = t('livery.' + livery.id);
@@ -235,7 +292,7 @@ export class GameUI {
       ? STAGE_ORDER.map(id => {
         const s = STAGES[id];
         const active = id === sel.stage;
-        return `<button class="stage-card ${active ? 'active' : ''}" data-action="select-stage" data-id="${id}">
+        return `<button class="stage-card ${active ? 'active' : ''}" data-action="select-stage" data-id="${id}" aria-pressed="${active}">
           <span class="stage-num">0${s.number}</span>
           <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
           <span class="surface-dot surface-${s.surface}"></span>
@@ -257,7 +314,7 @@ export class GameUI {
     const clubT = STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks.bronze, 0);
     const natT = STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks.silver, 0);
     const eliteT = STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks.gold, 0);
-    const diffButtons = (['club', 'national', 'elite'] as DifficultyId[]).map(d => `<button class="seg ${d === diff ? 'active' : ''}" data-setting="difficulty" data-value="${d}">${esc(t('diff.' + d))}</button>`).join('');
+    const diffButtons = (['club', 'national', 'elite'] as DifficultyId[]).map(d => `<button class="seg ${d === diff ? 'active' : ''}" data-setting="difficulty" data-value="${d}" aria-pressed="${d === diff}">${esc(t('diff.' + d))}</button>`).join('');
     const goLabel = t(g.mode === 'championship' ? 'garage.go.championship' : 'garage.go.timeattack');
 
     el.innerHTML = `
@@ -561,8 +618,8 @@ export class GameUI {
     const fsLabel = t(g.fullscreen ? 'settings.fullscreen.exit' : 'settings.fullscreen.enter');
     const stage = g.track ? t(g.track.def.nameKey) : '';
     el.innerHTML = `
-      <div class="pause-card panel">
-        <div class="pause-head"><div class="panel-kicker">RALLYE · ${esc(stage)}</div><h2>${esc(t('pause.title'))}</h2></div>
+      <div class="pause-card panel" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+        <div class="pause-head"><div class="panel-kicker">RALLYE · ${esc(stage)}</div><h2 id="pause-title">${esc(t('pause.title'))}</h2></div>
         <div class="pause-list">
           <button class="btn primary" data-action="resume">${ICONS.arrow}<span>${esc(t('pause.resume'))}</span></button>
           <button class="btn" data-action="restart">${esc(t('pause.restart'))}</button>
@@ -580,6 +637,8 @@ export class GameUI {
   private renderPhotoUI() {
     const g = this.game;
     const el = $('#photo-ui');
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', t('a11y.photoRegion'));
     el.classList.toggle('photo-hidden', g.photo.hideUI);
     el.innerHTML = `
       <div class="photo-top">
@@ -604,7 +663,7 @@ export class GameUI {
     if (meta) meta.textContent = `${Math.round(g.photo.fovDeg)}°`;
     const toast = $('.photo-toast', el);
     if (g.photo.savedT > 0) {
-      if (!toast) { const d = document.createElement('div'); d.className = 'photo-toast'; d.textContent = t('photo.saved'); el.appendChild(d); }
+      if (!toast) { const d = document.createElement('div'); d.className = 'photo-toast'; d.setAttribute('role', 'status'); d.textContent = t('photo.saved'); el.appendChild(d); }
     } else if (toast && toast.parentNode) toast.remove();
   }
 
@@ -699,34 +758,34 @@ export class GameUI {
     const scrollEl = $('.settings-scroll', modal);
     if (scrollEl) this.settingsScroll = scrollEl.scrollTop;
     const fsLabel = t(g.fullscreen ? 'settings.fullscreen.exit' : 'settings.fullscreen.enter');
-    const seg = (key: string, options: [string, string][], value: string) => `<div class="segmented">${options.map(([v, l]) => `<button class="seg ${v === value ? 'active' : ''}" data-setting="${key}" data-value="${v}">${esc(l)}</button>`).join('')}</div>`;
+    const seg = (key: string, options: [string, string][], value: string) => `<div class="segmented">${options.map(([v, l]) => `<button class="seg ${v === value ? 'active' : ''}" data-setting="${key}" data-value="${v}" aria-pressed="${v === value}">${esc(l)}</button>`).join('')}</div>`;
     const range = (key: string, label: string, value: number, min: number, max: number, step: number, fmt: (v: number) => string) => `
       <div class="set-row range-row">
         <label for="set-${key}">${esc(label)}</label>
         <div class="range-wrap"><input id="set-${key}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-setting="${key}" /><output data-out="${key}">${fmt(value)}</output></div>
       </div>`;
     modal.innerHTML = `
-      <div class="settings-card panel" role="dialog" aria-modal="true" aria-label="${esc(t('settings.title'))}">
-        <header class="settings-head"><div><div class="panel-kicker">RALLYE</div><h2>${esc(t('settings.title'))}</h2></div><button class="icon-btn close" data-action="close-settings" aria-label="${esc(t('common.close'))}">✕</button></header>
+      <div class="settings-card panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header class="settings-head"><div><div class="panel-kicker">RALLYE</div><h2 id="settings-title">${esc(t('settings.title'))}</h2></div><button class="icon-btn close" data-action="close-settings" aria-label="${esc(t('common.close'))}">✕</button></header>
         <div class="settings-scroll">
           <section>
             <h3>${esc(t('settings.display'))}</h3>
             <div class="set-row"><label for="set-lang">${esc(t('settings.language'))}</label>
               <select id="set-lang" data-setting="lang"><option value="auto" ${s.lang === 'auto' ? 'selected' : ''}>${esc(t('settings.langAuto'))}</option><option value="en" ${s.lang === 'en' ? 'selected' : ''}>English</option><option value="fr" ${s.lang === 'fr' ? 'selected' : ''}>Français</option></select>
             </div>
-            <div class="set-row"><label>${esc(t('settings.fullscreen'))}</label><button class="btn small-btn" data-action="toggle-fullscreen">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button></div>
+            <div class="set-row"><span class="set-label">${esc(t('settings.fullscreen'))}</span><button class="btn small-btn" data-action="toggle-fullscreen">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button></div>
             ${g.fullscreenError ? `<div class="set-error">${esc(g.fullscreenError)}</div>` : ''}
-            <div class="set-row col"><label>${esc(t('settings.quality'))}</label>${seg('quality', (['low', 'balanced', 'high', 'ultra'] as QualityId[]).map(q => [q, t(QUALITY[q].nameKey)]), s.quality)}<small class="set-note">${esc(t('settings.qualityNote'))}</small></div>
-            <div class="set-row"><label>${esc(t('settings.dynamicRes'))}</label><button class="switch ${s.dynamicRes ? 'on' : ''}" data-setting="dynamicRes" data-value="${s.dynamicRes ? 'off' : 'on'}" role="switch" aria-checked="${s.dynamicRes}"><i></i></button></div>
+            <div class="set-row col" role="group" aria-labelledby="set-quality-label"><span class="set-label" id="set-quality-label">${esc(t('settings.quality'))}</span>${seg('quality', (['low', 'balanced', 'high', 'ultra'] as QualityId[]).map(q => [q, t(QUALITY[q].nameKey)]), s.quality)}<small class="set-note">${esc(t('settings.qualityNote'))}</small></div>
+            <div class="set-row"><span class="set-label">${esc(t('settings.dynamicRes'))}</span><button class="switch ${s.dynamicRes ? 'on' : ''}" data-setting="dynamicRes" data-value="${s.dynamicRes ? 'off' : 'on'}" role="switch" aria-checked="${s.dynamicRes}" aria-label="${esc(t('settings.dynamicRes'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.dynamicResNote'))}</small>
           </section>
           <section>
             <h3>${esc(t('settings.gameplay'))}</h3>
             ${range('fov', t('settings.fov'), s.fov, 50, 82, 1, v => `${v}°`)}
             ${range('shake', t('settings.shake'), s.shake, 0, 1.5, 0.1, v => `${Math.round(v * 100)}%`)}
-            <div class="set-row"><label>${esc(t('settings.transmission'))}</label>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
-            <div class="set-row"><label>${esc(t('settings.camera'))}</label>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
-            <div class="set-row"><label>${esc(t('garage.ghost'))}</label><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}"><i></i></button></div>
+            <div class="set-row" role="group" aria-labelledby="set-transmission-label"><span class="set-label" id="set-transmission-label">${esc(t('settings.transmission'))}</span>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
+            <div class="set-row" role="group" aria-labelledby="set-camera-label"><span class="set-label" id="set-camera-label">${esc(t('settings.camera'))}</span>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
+            <div class="set-row"><span class="set-label">${esc(t('garage.ghost'))}</span><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.assists'))}</small>
           </section>
           <section>
@@ -747,7 +806,7 @@ export class GameUI {
   renderError(msg?: string) {
     const el = $('#screen-error');
     el.innerHTML = `
-      <div class="error-card panel">
+      <div class="error-card panel" role="alert">
         <div class="brand-mark big">!</div>
         <div class="panel-kicker">RALLYE · WebGPU</div>
         <h1>${esc(t('error.webgpuTitle'))}</h1>
@@ -759,7 +818,7 @@ export class GameUI {
   showError(msg: string) {
     const el = $('#screen-error');
     el.classList.remove('hidden');
-    el.innerHTML = `<div class="error-card panel"><div class="brand-mark big">!</div><div class="panel-kicker">RALLYE</div><h1>${esc(t('error.deviceLost'))}</h1><p>${esc(msg)}</p></div>`;
+    el.innerHTML = `<div class="error-card panel" role="alert"><div class="brand-mark big">!</div><div class="panel-kicker">RALLYE</div><h1>${esc(t('error.deviceLost'))}</h1><p>${esc(msg)}</p></div>`;
   }
 
   toast(text: string, cls = '') {

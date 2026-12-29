@@ -5,7 +5,7 @@ import {
 import type { EnvDef, LiveryDef, QualityDef, StageDef } from '../config';
 import type { CarModel, CarPart, CarMatKind } from '../gpu/gltf';
 import type { WorldData, InstanceSet, BannerSpec } from '../world';
-import { makePineMesh, makeBirchMesh, makeRockMesh, makeGrassMesh } from '../world';
+import { makePineMesh, makeBirchMesh, makeRockMesh, makeGrassMesh, makeCrowdMesh } from '../world';
 import {
   makeTerrainLayers, makeRoadLayers, makeBannerData, uploadTexture, uploadTextureArray, type UploadedTexture,
 } from '../gpu/textures';
@@ -18,6 +18,8 @@ import terrainWgsl from './shaders/terrain.wgsl?raw';
 import roadWgsl from './shaders/road.wgsl?raw';
 import meshPbrWgsl from './shaders/mesh_pbr.wgsl?raw';
 import propWgsl from './shaders/prop.wgsl?raw';
+import crowdWgsl from './shaders/crowd.wgsl?raw';
+import flashWgsl from './shaders/flash.wgsl?raw';
 import propShadowWgsl from './shaders/prop_shadow.wgsl?raw';
 import shadowWgsl from './shaders/shadow.wgsl?raw';
 import carWgsl from './shaders/car.wgsl?raw';
@@ -104,6 +106,8 @@ interface Draw { mesh: GPUMesh; slot: number; }
 interface WorldGpu {
   terrain: GPUMesh; road: GPUMesh; props: GPUMesh; banners: GPUMesh;
   instances: { set: InstanceSet; gpu: GPUInstances; unit: GPUMesh; slot: number }[];
+  crowd: { gpu: GPUInstances; unit: GPUMesh }[];
+  flashes: { gpu: GPUInstances; count: number } | null;
   bannerBG: GPUBindGroup;
 }
 interface CarDrawState { opaque: Draw[]; glass: Draw[]; ghost: Draw[]; partKinds: Map<GpuCarPart, CarMatKind> }
@@ -231,6 +235,8 @@ export class Renderer {
   private pBanner!: GPURenderPipeline;
   private pPropStatic!: GPURenderPipeline;
   private pPropInst!: GPURenderPipeline;
+  private pCrowd!: GPURenderPipeline;
+  private pFlash!: GPURenderPipeline;
   private pCarOpaque!: GPURenderPipeline;
   private pCarGlass!: GPURenderPipeline;
   private pCarGhost!: GPURenderPipeline;
@@ -274,6 +280,7 @@ export class Renderer {
   // world / cars
   private world: WorldGpu | null = null;
   private unitMeshes: Record<string, GPUMesh> = {};
+  private crowdMeshes: GPUMesh[] = [];
   private carModels = new Map<string, GpuCar>();
   private meshCache = new Map<{ vertices: Float32Array; indices: Uint32Array }, GPUMesh>();
   private worldRef: WorldData | null = null;
@@ -417,7 +424,8 @@ export class Renderer {
       modules[name] = device.createShaderModule({ label: name, code: base + '\n' + code });
     };
     add('sky', skyWgsl); add('terrain', terrainWgsl); add('road', roadWgsl); add('mesh_pbr', meshPbrWgsl);
-    add('prop', propWgsl); add('car', carWgsl); add('mirror', mirrorWgsl); add('particle', particleWgsl); add('weather', weatherWgsl);
+    add('prop', propWgsl); add('crowd', crowdWgsl); add('flash', flashWgsl);
+    add('car', carWgsl); add('mirror', mirrorWgsl); add('particle', particleWgsl); add('weather', weatherWgsl);
     add('composite', compositeWgsl); add('finalize', finalizeWgsl);
     add('shadow', shadowWgsl, shadowCommonWgsl); add('prop_shadow', propShadowWgsl, shadowCommonWgsl); add('car_shadow', carShadowWgsl, shadowCommonWgsl);
     // SSR and bloom need the full common helpers too.
@@ -464,6 +472,18 @@ export class Renderer {
       arrayStride: 32, stepMode: 'instance', attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x4' },
         { shaderLocation: 1, offset: 16, format: 'float32x4' },
+      ],
+    };
+    const layoutCrowdInst: GPUVertexBufferLayout = {
+      arrayStride: 48, stepMode: 'instance', attributes: [
+        { shaderLocation: 4, offset: 0, format: 'float32x4' },
+        { shaderLocation: 5, offset: 16, format: 'float32x4' },
+        { shaderLocation: 6, offset: 32, format: 'float32x4' },
+      ],
+    };
+    const layoutFlash: GPUVertexBufferLayout = {
+      arrayStride: 16, stepMode: 'instance', attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x4' },
       ],
     };
     const pl = (b: GPUBindGroupLayout[]) => device.createPipelineLayout({ bindGroupLayouts: b });
@@ -556,6 +576,18 @@ export class Renderer {
       fragment: { module: modules.prop, entryPoint: 'fs', targets: colorOpaque },
       primitive: cullNone, depthStencil: depthMain,
     });
+    this.pCrowd = make({
+      label: 'crowd', layout: objLayouts,
+      vertex: { module: modules.crowd, entryPoint: 'vs', buffers: [layoutProp, layoutCrowdInst] },
+      fragment: { module: modules.crowd, entryPoint: 'fs', targets: colorOpaque },
+      primitive: cullNone, depthStencil: depthMain,
+    });
+    this.pFlash = make({
+      label: 'flash', layout: pl([this.b0Layout]),
+      vertex: { module: modules.flash, entryPoint: 'vs', buffers: [layoutFlash] },
+      fragment: { module: modules.flash, entryPoint: 'fs', targets: colorTransparent(additive) },
+      primitive: cullNone, depthStencil: depthTransparent,
+    });
     this.pCarOpaque = make({
       label: 'car-opaque', layout: objLayouts,
       vertex: { module: modules.car, entryPoint: 'vs', buffers: [layoutCar] },
@@ -641,6 +673,7 @@ export class Renderer {
     this.unitMeshes.birch = this.uploadPropMesh(makeBirchMesh());
     this.unitMeshes.rock = this.uploadPropMesh(makeRockMesh());
     this.unitMeshes.grass = this.uploadPropMesh(makeGrassMesh());
+    this.crowdMeshes = [0, 1, 2].map((pose) => this.uploadPropMesh(makeCrowdMesh(pose)));
     this.mirrorMeshes = {
       bezel: this.uploadMesh(makeMirrorQuad(MIRROR_BEZEL_W, MIRROR_BEZEL_H, -0.0025)),
       glass: this.uploadMesh(makeMirrorQuad(MIRROR_GLASS_W, MIRROR_GLASS_H, 0.0008)),
@@ -705,7 +738,18 @@ export class Renderer {
       device.queue.writeBuffer(vb, 0, set.data as any);
       return { set, gpu: { vb, count: set.count }, unit: this.unitMeshes[set.kind], slot: 0 };
     });
-    this.world = { terrain, road, props, banners, instances, bannerBG };
+    const crowd = world.crowd.map((set) => {
+      const vb = device.createBuffer({ label: `crowd-${set.pose}`, size: Math.max(48, set.data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      if (set.count > 0) device.queue.writeBuffer(vb, 0, set.data as any);
+      return { gpu: { vb, count: set.count }, unit: this.crowdMeshes[set.pose] ?? this.crowdMeshes[0] };
+    });
+    let flashes: { gpu: GPUInstances; count: number } | null = null;
+    if (world.flashes.length >= 4) {
+      const vb = device.createBuffer({ label: 'crowd-flashes', size: world.flashes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(vb, 0, world.flashes as any);
+      flashes = { gpu: { vb, count: world.flashes.length / 4 }, count: world.flashes.length / 4 };
+    }
+    this.world = { terrain, road, props, banners, instances, crowd, flashes, bannerBG };
   }
 
   setQuality(q: QualityDef) {
@@ -989,6 +1033,7 @@ export class Renderer {
     }
     const slotSnow = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]);
     const slotDust = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [1, 0, 0, 0]);
+    const slotCrowd = this.allocSlot(ident, [1, 1, 1, 1], [0.8, 0, 0, 0], [1, 0, 0, 0]);
 
     // Interior rear-view mirror (cockpit only): rear-view camera + glass/bezel/stem slots.
     let mirrorCam: CameraState | null = null;
@@ -1173,6 +1218,15 @@ export class Renderer {
       mp.setBindGroup(2, world.bannerBG);
       mp.setVertexBuffer(0, world.banners.vb); mp.setIndexBuffer(world.banners.ib, 'uint32');
       mp.drawIndexed(world.banners.indexCount);
+      mp.setPipeline(this.pCrowd);
+      mp.setBindGroup(1, this.bgObj, [slotCrowd]);
+      for (const c of world.crowd) {
+        if (!c.gpu.count) continue;
+        mp.setVertexBuffer(0, c.unit.vb);
+        mp.setVertexBuffer(1, c.gpu.vb);
+        mp.setIndexBuffer(c.unit.ib, 'uint32');
+        mp.drawIndexed(c.unit.indexCount, c.gpu.count);
+      }
       // Ghost is visible in the mirror; the player's own car is deliberately skipped.
       if (carDraws.ghost.length) {
         mp.setPipeline(this.pCarGhost);
@@ -1190,6 +1244,11 @@ export class Renderer {
       if (dustCount > 0) {
         mp.setBindGroup(1, this.bgObj, [slotDust]);
         mp.draw(6 * dustCount);
+      }
+      if (world.flashes && world.flashes.count > 0) {
+        mp.setPipeline(this.pFlash);
+        mp.setVertexBuffer(0, world.flashes.gpu.vb);
+        mp.draw(6, world.flashes.count);
       }
       mp.end();
     }
@@ -1239,6 +1298,18 @@ export class Renderer {
     scenePass.setBindGroup(2, world.bannerBG);
     scenePass.setVertexBuffer(0, world.banners.vb); scenePass.setIndexBuffer(world.banners.ib, 'uint32');
     scenePass.drawIndexed(world.banners.indexCount);
+    // roadside spectators
+    if (world.crowd.length) {
+      scenePass.setPipeline(this.pCrowd);
+      scenePass.setBindGroup(1, this.bgObj, [slotCrowd]);
+      for (const c of world.crowd) {
+        if (!c.gpu.count) continue;
+        scenePass.setVertexBuffer(0, c.unit.vb);
+        scenePass.setVertexBuffer(1, c.gpu.vb);
+        scenePass.setIndexBuffer(c.unit.ib, 'uint32');
+        scenePass.drawIndexed(c.unit.indexCount, c.gpu.count);
+      }
+    }
     // player car (opaque)
     scenePass.setPipeline(this.pCarOpaque);
     for (const d of carDraws.opaque) {
@@ -1295,6 +1366,11 @@ export class Renderer {
       scenePass.setPipeline(this.pWeather);
       scenePass.setBindGroup(1, this.bgObj, [slotDust]);
       scenePass.draw(6 * dustCount);
+    }
+    if (world.flashes && world.flashes.count > 0) {
+      scenePass.setPipeline(this.pFlash);
+      scenePass.setVertexBuffer(0, world.flashes.gpu.vb);
+      scenePass.draw(6, world.flashes.count);
     }
     scenePass.end();
 

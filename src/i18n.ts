@@ -12,6 +12,9 @@ const D: Record<string, Entry> = {
   'title.statStages': { en: 'Stages', fr: 'Spéciales' },
   'title.statCars': { en: 'Cars', fr: 'Voitures' },
   'title.statEngine': { en: 'Renderer', fr: 'Moteur' },
+  'a11y.canvas': { en: 'RALLYE 3D driving view. Use W A S D or arrow keys to drive, P or Escape to pause.', fr: 'Vue 3D de conduite RALLYE. Utilisez Z Q S D ou les flèches pour conduire, P ou Échap pour mettre en pause.' },
+  'a11y.backMenu': { en: 'Back to main menu', fr: 'Retour au menu principal' },
+  'a11y.photoRegion': { en: 'Photo mode controls', fr: 'Commandes du mode photo' },
   'common.mute': { en: 'Mute', fr: 'Couper le son' },
   'common.unmute': { en: 'Unmute', fr: 'Rétablir le son' },
   'note.flatout': { en: 'Flat out', fr: 'À fond' },
@@ -265,6 +268,8 @@ export function setLang(l: Lang) {
   document.title = t('meta.title');
   const meta = document.querySelector('meta[name="description"]');
   if (meta) meta.setAttribute('content', t('meta.desc'));
+  const canvas = document.getElementById('gpu');
+  if (canvas) canvas.setAttribute('aria-label', t('a11y.canvas'));
 }
 
 export function getLang(): Lang { return current; }

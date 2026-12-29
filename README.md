@@ -20,6 +20,10 @@
 
 A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU + WGSL + TypeScript, no 3D engine). Three original stages, three original cars, a weighty simcade driving model, a full bilingual (English / Français) interface, time attack with a local best-run ghost, and a three-round championship.
 
+### ▶ [Play online now — niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/)
+
+Free in the browser. Requires a desktop browser with **WebGPU** (recent Chrome or Edge) and hardware acceleration; no install or account.
+
 > [!NOTE]
 > **Status:** complete single-player release, verified December 2026 in real Windows Chrome on an NVIDIA RTX 3050 Ti via WebGPU. See [Verification](#verification) for measurements and the one fullscreen-automation caveat.
 
@@ -28,6 +32,7 @@ A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU
 | 🏔️ **3 stages**<br/>Alpine tarmac · Nordic gravel · blue-hour snow | 🚗 **3 cars**<br/>AWD · RWD · FWD, three liveries each | 📷 **3 cameras**<br/>Chase · bonnet · cockpit with a real cabin |
 | 🏆 **Championship**<br/>Three rounds, cumulative time, Club / National / Elite | ⏱️ **Time Attack**<br/>Medals, sector splits, records, saved best-run ghost | 📸 **Photo Mode**<br/>Free camera, FOV, interface toggle, PNG readback |
 | 🌍 **English / Français**<br/>Follows the browser, switchable and persisted | 🖥️ **Raw WebGPU + WGSL**<br/>No 3D engine, no WebGL fallback, no runtime network requests | ⛶ **Fullscreen**<br/>Title-bar toggle, `F` shortcut anywhere and Settings row |
+| 🎉 **Roadside atmosphere**<br/>Cheering crowds, flags, camera flashes and crowd audio | 🏔️ **Layered mountains**<br/>Domain-warped ridges, distant skyline and warped terrain textures | ♿ **Accessible UI**<br/>Keyboard focus, screen-reader labels, reduced-motion support |
 
 **Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) · **License:** [MIT](LICENSE) · **Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
 
@@ -83,6 +88,17 @@ Outside active driving, `Esc` steps back: it closes Settings, leaves Photo mode 
 
 The race HUD includes a **stage map** below the stage-progress bar: the full route outline with a start ring and finish diamond, a live arrow for the car's position and heading, and the remaining distance in kilometres.
 
+<a id="accessibility" name="accessibility"></a>
+
+### ♿ Accessibility
+
+- **Language:** full English / Français UI with browser-language detection, persisted explicit choice, localized document title, meta description, canvas description, ARIA labels, banners and HUD labels. `<html lang>` updates on every switch.
+- **Keyboard & focus:** every action is reachable from the keyboard with a visible orange focus ring. Focus moves into the pause card, Settings dialog, Photo Mode region and results screen when they open, returns when they close, and is preserved across in-place re-renders (for example while adjusting a Settings slider). Background content is marked `inert` while Settings is open.
+- **Screen readers:** dialogs use `role="dialog"`, `aria-modal` and labelled headings; switches and segmented buttons expose `aria-checked` / `aria-pressed`; the toast uses `aria-live="polite"`; the 3D canvas has a localized description; errors use `role="alert"`.
+- **Reduced motion:** `prefers-reduced-motion: reduce` removes UI transitions/animations and scales in-game camera shake to 15% of the selected setting.
+- **Contrast:** `prefers-contrast: more` strengthens muted text and divider contrast.
+- **Not yet covered:** touch-driving controls, remappable keys and full screen-reader play of the 3D driving loop.
+
 <a id="photo-mode" name="photo-mode"></a>
 
 ### 📸 Photo mode
@@ -111,7 +127,7 @@ Photo-mode PNGs are read back from the actual HDR-composited frame (not a DOM sc
 | :---: | :---: | :---: |
 | **01 · Col de l'Aigle** — alpine tarmac, golden hour | **02 · Forêt des Brumes** — Nordic gravel, misty morning | **03 · Nuit de Givre** — blue-hour snow and ice |
 
-Every stage is generated deterministically from a curvature/elevation recipe into a continuous centreline with terrain cut/fill, barriers, chalets, gantries, sponsor flags, trees, rocks, grass, snow poles, physics colliders, a heightfield and automatic pacenotes. Worlds are cached in memory after their first load.
+Every stage is generated deterministically from a curvature/elevation recipe into a continuous centreline with terrain cut/fill, barriers, chalets, gantries, sponsor flags, trees, rocks, grass, snow poles, physics colliders, a heightfield and automatic pacenotes. Barrier sections along the corners also line up cheering low-poly spectators, waving flags, camera flashes and crowd ambience/cheer audio. Worlds are cached in memory after their first load.
 
 <a id="cars" name="cars"></a>
 
@@ -153,7 +169,7 @@ Each car has three period-inspired liveries; dirt or snow builds up on the bodyw
 
 - **Championship** — all three stages back-to-back, cumulative time, three rival benchmarks (Club / National / Elite), saved progress between rounds and a **Resume championship** card on the title screen. Final medals are gold / silver / bronze against the cumulative benchmark totals: **Club 12:44, National 11:15, Elite 9:57** (exact seconds in `src/config.ts`).
 - **Time Attack** — any stage and car, medals against stage benchmarks, three sector splits with deltas against your best run, local records, and a locally saved **ghost** of the best run for each stage + car pair (IndexedDB).
-- **Photo Mode** — pause during a race, fly a free camera, adjust FOV and framing, hide the interface and save a PNG of the rendered frame.
+- **Photo Mode** — pause during a race, fly a free camera, drag with the mouse to aim, use the mouse wheel to zoom FOV, adjust framing, hide the interface and save a PNG of the rendered frame.
 
 Stage benchmarks (gold / silver / bronze):
 
@@ -174,14 +190,15 @@ Stage benchmarks (gold / silver / bronze):
 - **HDR pipeline:** `rgba16float` colour + normal/roughness buffer + `depth32float`, forward PBR shading (metallic/roughness, clearcoat car paint), procedural atmosphere and analytic sky environment lighting.
 - **Three-cascade cascaded shadow maps:** 2048² per cascade on High, 3072² on Ultra, light-space fitted and texel-snapped, 3×3 PCF comparison sampling with cascade blending; terrain, road, props, trees, rocks and cars cast shadows.
 - **Screen-space reflections** (High / Ultra): ray marching against the depth buffer, weighted by the roughness buffer — puddles, wet tarmac, icy ruts and car paint reflect the scene.
-- **Procedural sky:** zenith/horizon/ground gradient, sun disc and multi-lobe glow, animated fbm cloud deck, atmospheric horizon haze, stars and a violet dusk for the snow stage.
-- **Procedural terrain:** least-squares elevation trend fitted to the stage centreline, multi-octave and ridged relief, cut/fill blended to the heightfield, four-layer texture array (grass, earth, rock, snow) with slope/altitude/noise splatting, snow line, stage palettes and near-field normal detail.
+- **Procedural sky:** zenith/horizon/ground gradient, sun disc and multi-lobe glow, animated fbm cloud deck, atmospheric horizon haze, stars, a violet dusk for the snow stage, and layered distant mountain silhouettes with sun-side shading and ragged snow caps.
+- **Procedural terrain:** least-squares elevation trend fitted to the stage centreline, domain-warped multi-octave relief with two blended ridged mountain families, cut/fill blended to the heightfield, warped and rotated dual-scale texture crops for the four-layer array (grass, earth, rock, snow), vertical cliff projection to avoid stretched cliffs, slope/altitude/noise splatting, ragged snow line, regional tints, strata shading, stage palettes and near-field normal detail.
 - **Roads:** spline ribbon with banked cross-section and textured shoulders:
   - **tarmac** — aggregate, cracks, wet sheen, ruts and smooth reflective puddles;
   - **gravel** — pebbles, compacted wheel tracks and dusty edges;
   - **snow** — packed snow, darker compacted wheel tracks, glossy blue ice and bright banks;
   - painted checkered start/finish bands.
 - **Vegetation and props:** instanced snow-dusted pines, autumn birches, boulders and wind-animated grass; guardrails, stone walls, wooden fences, snow poles, chalets with emissive windows, lit start/finish gantries and sponsor flags using a runtime-drawn, localised banner atlas.
+- **Crowds & atmosphere:** instanced low-poly spectators behind barrier spans in three poses with per-instance outfits, bobbing and arm-wave animation; waving two-tone fan flags; additive camera-flash billboards with bloom; and a procedural crowd ambience bed that swells near barriers, the start and the finish, plus cheer swells on launch, crowd passes and stage finish. Textures, models and audio are all generated locally.
 - **Particles and weather:** soft billboard pools for gravel roost, dust plumes, snow spray, tyre smoke, wet-road mist, landing bursts and chips; world-anchored snowfall and sunlit dust motes wrapped around the camera, so flakes and motes stream past opposite to the car's motion (relative velocity = wind drift − camera velocity) and fly past faster the quicker the car drives.
 - **Post-processing:** soft-threshold bloom (four-level downsample/upsample chain), SSR composite, ACES tonemap, gamma, saturation/contrast/warmth grading, cool shadow tint, vignette, speed-based radial blur, film grain and a final FXAA pass.
 - **Adaptive quality:** four presets plus dynamic internal resolution. A slow window shrinks the scale after two consecutive readings below ~52 fps; three consecutive readings above ~58 fps raise it by 0.05 (within preset bounds). The render targets clamp at ~5.2M internal pixels.
@@ -303,7 +320,9 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 - pause/resume, Settings open/close, settings changes (quality, FOV, gearbox, camera, dynamic resolution, ghost, language), language switching with persistence and `<html lang>`/title/meta updates;
 - keyboard driving (acceleration, steering direction, handbrake), camera cycling (`C`), pause (`P`), steering wheel turning clockwise about its tilted column, and Photo Mode capture/readback (3.1–3.6 MB PNGs);
 - model-frame grounding for all three cars in title/garage/chase/Photo Mode, on a banked corner, after reset and for ghost playback; High/Ultra quality with adaptive resolution (59.95 fps avg / 16.9 ms p95 at High and Ultra);
-- ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
+- Photo Mode mouse look and wheel FOV verified in real Chrome after fixing the overlay hit-testing bug (centre of the viewport hit-tests to the WebGPU canvas; pointer drag changes yaw/pitch; wheel changes FOV);
+- roadside crowds, waving flags, camera flashes, distant mountain layers and reworked terrain shading verified in real Chrome on alpine and snow scenes with a clean console (only the known `powerPreference` warning) and 59.95 fps / 16.9 ms p95 at High with the crowd and skyline active; Web Audio crowd/cheer graph runs without errors;
+- keyboard focus, modal inert state, localized canvas description and live toast verified in real Chrome; ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
 
 > [!WARNING]
 > **Fullscreen caveat:** the fullscreen button (title bar, pause menu and Settings row), `F` shortcut and state sync are implemented with the standard Fullscreen API, requested only from a user gesture and with rejection/unsupported handling. In the automated bridge Chrome session, `requestFullscreen()` was rejected for lack of a trusted user gesture, so the graceful-failure path (localized toast and Settings error; `fullscreen` stays false) was verified there rather than a real mode change. `document.fullscreenEnabled` is true; entering/exiting from a direct user click or key press in a regular Chrome window still needs a manual confirmation pass.
@@ -319,6 +338,7 @@ Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), g
 | Title backdrop | High | 0.95 → 1712×1071 | 59.95 | 16.8 ms |
 | Col de l'Aigle (autopilot, chase) | High | 0.95 → step up to 1.00 (1803×1128) after 3.3 s | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot, cockpit, current build) | High | 1.00 → 2005×1255 | 59.95 | 16.9 ms |
+| Col de l'Aigle (autopilot, cockpit, crowds/flags/skyline, current build) | High | 1.00 → 2005×1130 | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot) | Ultra | 1.00 → steps up to 1.05, 1.10 (1983×1240) | 59.95 | 16.9 ms |
 
 HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/software adapters default to the Balanced preset; dynamic resolution can drop the internal scale to 0.65 (High), 0.6 (Balanced) or 0.5 (Low) while the HUD stays sharp. Because `powerPreference` is ignored on Windows, Chrome must be set to High performance in Windows Graphics settings for the dGPU to be used on hybrid laptops.
@@ -327,7 +347,7 @@ HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/s
 
 ### ⚠️ Known limitations and notes
 
-- WebGPU-only and desktop-first: no WebGL fallback, no touch driving UI, no online multiplayer, and no recorded TV-style replay (the ghost is a sampled transform playback).
+- WebGPU-only and desktop-first: no WebGL fallback, no touch driving UI, no remappable keys, no online multiplayer, and no recorded TV-style replay (the ghost is a sampled transform playback).
 - The GLB car hulls are opened over the cabin in Blender (`cabin_cutter`), with interior-material inner walls, headliner and pillar trims; there is no runtime cockpit cut. Exterior meshes, shadows and Photo Mode always use the full exported hull; in cockpit view only the player's own glass is skipped (and cabin fill/lighting still applies) — the hull mesh is never swapped.
 - Cockpit and bonnet views are verified from the driver seat on all three cars; the interior rear-view mirror is live in cockpit view but fixed (it cannot be adjusted), the exterior door mirrors are static geometry, and a head-look camera is not implemented.
 - Cars, liveries, sponsors, stages and sound are original and fictional; no real manufacturers or brands are represented.

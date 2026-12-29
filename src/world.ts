@@ -19,12 +19,21 @@ export interface BannerSpec {
   sponsors: [string, string, string];
   numbers: string;
 }
+export interface CrowdSet {
+  pose: number;
+  /** 12 floats per spectator: x,y,z,scale, yaw,tintR,tintG,tintB, phase,cheer,seed,swayMul */
+  data: Float32Array;
+  count: number;
+}
 export interface WorldData {
   terrain: StaticMeshData;
   road: StaticMeshData;
   banners: StaticMeshData;
   props: PropMeshData;
   instances: InstanceSet[];
+  crowd: CrowdSet[];
+  /** Camera flashes near spectators: 4 floats each (x,y,z,phase). */
+  flashes: Float32Array;
   bannerSpec: BannerSpec;
   colliderCount: number;
 }
@@ -229,6 +238,44 @@ export function makeGrassMesh(): PropMeshData {
     const m0 = v(mid, -w * 0.7, colMid, 0.5), m1 = v(mid, w * 0.7, colMid, 0.5);
     const t0 = v(tip, 0, colTip, 1);
     b.indices.push(a0, a1, m1, a0, m1, m0, m0, m1, t0, m0, t0, m1);
+  }
+  return b.build();
+}
+
+/** Low-poly spectator unit mesh (posed as idle / one arm raised / both arms raised).
+ *  Vertex colours: clothing is white and tinted per instance; skin/pants stay fixed.
+ *  The old metal slot is repurposed as a tint mask by the crowd shader, and sway
+ *  weights drive the arm/hand motion. */
+export function makeCrowdMesh(pose: number): PropMeshData {
+  const b = new PropBuilder();
+  const pants: [number, number, number] = [0.075, 0.085, 0.105];
+  const skin: [number, number, number] = [0.66, 0.48, 0.36];
+  const cloth: [number, number, number] = [0.88, 0.88, 0.88];
+  const dark: [number, number, number] = [0.07, 0.06, 0.055];
+  for (const sx of [-1, 1]) {
+    b.box([sx * 0.105, 0.42, 0], 0.155, 0.82, 0.18, pants, { rough: 0.9, metal: 0, snow: 0 });
+    b.box([sx * 0.105, 0.06, 0.035], 0.17, 0.12, 0.28, dark, { rough: 0.82, metal: 0, snow: 0 });
+  }
+  b.box([0, 0.87, 0], 0.36, 0.13, 0.23, pants, { rough: 0.9, metal: 0, snow: 0 });
+  b.box([0, 1.16, 0], 0.4, 0.56, 0.25, cloth, { rough: 0.86, metal: 1, snow: 0, sway: 0.08 });
+  b.box([0, 1.46, 0], 0.42, 0.07, 0.23, cloth, { rough: 0.86, metal: 1, snow: 0, sway: 0.08 });
+  b.cylinder([0, 1.44, 0], [0, 1.54, 0], 0.065, 0.06, 6, skin, { rough: 0.8, metal: 0, snow: 0, cap: false });
+  b.box([0, 1.66, 0], 0.2, 0.23, 0.21, skin, { rough: 0.8, metal: 0, snow: 0, sway: 0.05 });
+  b.box([0, 1.785, -0.01], 0.215, 0.075, 0.225, dark, { rough: 0.94, metal: 0, snow: 0, sway: 0.05 });
+  const addArm = (sx: number, hand: V3, swayA: number, swayB: number) => {
+    const sh: V3 = [sx * 0.225, 1.35, 0];
+    b.cylinder(sh, hand, 0.062, 0.05, 6, cloth, { rough: 0.86, metal: 1, snow: 0, swayA, swayB, cap: false });
+    b.box([hand[0], hand[1] + 0.035, hand[2]], 0.095, 0.12, 0.095, skin, { rough: 0.8, metal: 0, snow: 0, sway: swayB });
+  };
+  if (pose === 2) {
+    addArm(-1, [-0.36, 2.0, 0.04], 0.35, 1.0);
+    addArm(1, [0.36, 2.0, 0.04], 0.35, 1.0);
+  } else if (pose === 1) {
+    addArm(-1, [-0.27, 0.82, 0.03], 0.0, 0.12);
+    addArm(1, [0.38, 1.93, 0.06], 0.35, 1.0);
+  } else {
+    addArm(-1, [-0.27, 0.82, 0.03], 0.0, 0.1);
+    addArm(1, [0.27, 0.82, 0.03], 0.0, 0.1);
   }
   return b.build();
 }
@@ -555,6 +602,107 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
     }
   }
 
+  // ---------------- Roadside crowd, flags and camera flashes ----------------
+  const crowdPalettes: Record<string, [number, number, number][]> = {
+    alpine: [[0.92, 0.3, 0.06], [0.68, 0.09, 0.06], [0.08, 0.18, 0.46], [0.86, 0.79, 0.64], [0.88, 0.66, 0.1], [0.06, 0.38, 0.4], [0.5, 0.1, 0.32], [0.32, 0.46, 0.74]],
+    forest: [[0.1, 0.36, 0.16], [0.66, 0.1, 0.07], [0.78, 0.56, 0.12], [0.12, 0.22, 0.42], [0.84, 0.74, 0.55], [0.85, 0.32, 0.08], [0.36, 0.4, 0.42], [0.56, 0.2, 0.34]],
+    snow: [[0.86, 0.08, 0.06], [0.08, 0.24, 0.62], [0.95, 0.74, 0.08], [0.86, 0.87, 0.9], [0.06, 0.46, 0.48], [0.7, 0.14, 0.5], [0.94, 0.44, 0.08], [0.28, 0.4, 0.72]],
+  };
+  const crowdColors = crowdPalettes[def.id];
+  const flagPairs: { a: [number, number, number]; b: [number, number, number] }[] = [
+    { a: [0.94, 0.32, 0.05], b: [0.92, 0.89, 0.8] },
+    { a: [0.76, 0.08, 0.05], b: [0.94, 0.9, 0.82] },
+    { a: [0.08, 0.22, 0.56], b: [0.94, 0.76, 0.12] },
+    { a: [0.06, 0.42, 0.36], b: [0.92, 0.9, 0.82] },
+    { a: [0.92, 0.68, 0.08], b: [0.12, 0.13, 0.15] },
+    { a: [0.58, 0.12, 0.42], b: [0.92, 0.89, 0.8] },
+  ];
+  const addFanFlag = (s: number, side: -1 | 1, pair: { a: [number, number, number]; b: [number, number, number] }) => {
+    const p = barrierPoint(s, side, 1.04, 0);
+    if (p[0] < hwMinX || p[0] > hwMaxX || p[2] < hwMinZ || p[2] > hwMaxZ) return;
+    const gy = track.heightAt(p[0], p[2]);
+    if (Math.abs(gy - p[1]) > 1.5) return;
+    const q = sampleAt(s);
+    const poleTop = gy + 2.76;
+    world.box([p[0], gy + 1.4, p[2]], 0.055, 2.8, 0.055, [0.74, 0.72, 0.66], { rough: 0.5, metal: 0.4, snow: 0.25 });
+    world.box([p[0], poleTop + 0.02, p[2]], 0.085, 0.085, 0.085, [0.92, 0.36, 0.06], { rough: 0.55, metal: 0.1, snow: 0.1 });
+    const outX = q.rx * side, outZ = q.rz * side;
+    const w = 0.88 + rng() * 0.26, h = 0.48 + rng() * 0.13;
+    const top = poleTop - 0.09;
+    const cols = 4, rows = 2;
+    const n: V3 = [q.fx, 0, q.fz];
+    const vert = (t: number, v: number, col: [number, number, number]) => {
+      // free edge (t -> 1) waves strongest; lower hem a little extra flutter
+      const sway = Math.pow(t, 1.45) * 6.0 + v * 0.65;
+      return world.vertex([p[0] + outX * w * t, top - h * v, p[2] + outZ * w * t], n, col, sway, 0.84, 0, 0.15);
+    };
+    for (let cx = 0; cx < cols; cx++) {
+      for (let cy = 0; cy < rows; cy++) {
+        const t0 = cx / cols, t1 = (cx + 1) / cols, v0 = cy / rows, v1 = (cy + 1) / rows;
+        const col = cy === 0 ? pair.a : pair.b;
+        const a = vert(t0, v0, col), b = vert(t1, v0, col), c = vert(t1, v1, col), d = vert(t0, v1, col);
+        world.indices.push(a, b, c, a, c, d);
+      }
+    }
+  };
+
+  const crowdData: number[][] = [[], [], []];
+  const flashData: number[] = [];
+  const crowdCap = 900;
+  let crowdCount = 0;
+  for (const span of track.barriers) {
+    const len = span.endS - span.startS;
+    if (len < 6) continue;
+    const seed = (def.seed & 0xffff) ^ 0x3311;
+    for (let s = span.startS + 2.2; s < span.endS - 2.0; s += 1.25) {
+      const cluster = fbm2(s * 0.028 + (span.side > 0 ? 37.1 : 11.7), span.side * 9.3 + 2.4, 2, seed);
+      const density = 0.2 + 0.55 * smoothstep(0.3, 0.7, cluster);
+      if (rng() > density) continue;
+      const rows = rng() < (cluster > 0.55 ? 0.62 : 0.24) ? 2 : 1;
+      for (let row = 0; row < rows && crowdCount < crowdCap; row++) {
+        const s2 = s + (rng() - 0.5) * 0.8;
+        const extra = 1.48 + row * 0.78 + rng() * 0.32;
+        const p = barrierPoint(s2, span.side, extra, 0);
+        if (p[0] < hwMinX || p[0] > hwMaxX || p[2] < hwMinZ || p[2] > hwMaxZ) continue;
+        if (tooClose(p[0], p[2], 0.45)) continue;
+        const gy = track.heightAt(p[0], p[2]);
+        if (Math.abs(gy - p[1]) > 1.6) continue;
+        const q = sampleAt(s2);
+        const scale = 0.88 + rng() * 0.2;
+        const yaw = Math.atan2(-span.side * q.rx, -span.side * q.rz) + (rng() - 0.5) * 0.7;
+        const poseRoll = rng();
+        const pose = poseRoll < 0.3 ? 2 : poseRoll < 0.68 ? 1 : 0;
+        const pal = crowdColors[Math.floor(rng() * crowdColors.length)];
+        const bright = 0.8 + rng() * 0.25;
+        const phase = rng() * Math.PI * 2;
+        const nearFinish = track.finishS - s2 < 85 ? 0.22 : 0;
+        const cheer = clamp(0.32 + rng() * 0.56 + nearFinish, 0, 1);
+        crowdData[pose].push(
+          p[0], gy, p[2], scale,
+          yaw, pal[0] * bright, pal[1] * bright, pal[2] * bright,
+          phase, cheer, rng(), 1,
+        );
+        occupy(p[0], p[2], 0.28);
+        crowdCount++;
+        if (flashData.length < 4 * 480 && rng() < 0.3) {
+          const towardRoad = -span.side;
+          const fx = p[0] + q.rx * towardRoad * (0.22 + rng() * 0.35) + (rng() - 0.5) * 0.2;
+          const fz = p[2] + q.rz * towardRoad * (0.22 + rng() * 0.35) + (rng() - 0.5) * 0.2;
+          const fy = gy + (1.32 + rng() * 0.35) * scale;
+          flashData.push(fx, fy, fz, rng());
+        }
+      }
+    }
+    // Roadside flags behind the barrier, spaced along each spectator section.
+    if (len >= 10) {
+      for (let s = span.startS + 6; s <= span.endS - 4; s += 11 + rng() * 7) {
+        if (rng() < 0.16) continue;
+        addFanFlag(s, span.side, flagPairs[Math.floor(rng() * flagPairs.length)]);
+      }
+    }
+  }
+  const crowd: CrowdSet[] = crowdData.map((d, pose) => ({ pose, data: new Float32Array(d), count: d.length / 12 }));
+
   // ---------------- Snow poles ----------------
   if (def.id === 'snow') {
     for (let s = 8; s < track.length - 6; s += 15) {
@@ -749,7 +897,8 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
   const props = world.build();
   const bannerMesh = banners.build();
   return {
-    terrain, road, props, banners: bannerMesh, instances, bannerSpec,
+    terrain, road, props, banners: bannerMesh, instances, crowd,
+    flashes: new Float32Array(flashData), bannerSpec,
     colliderCount: track.obstacles.length,
   };
 }

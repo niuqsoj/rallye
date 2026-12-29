@@ -58,7 +58,7 @@ export class PropBuilder {
   }
 
   /** Axis-aligned box rotated by yaw around its centre. */
-  box(center: V3, w: number, h: number, d: number, color: [number, number, number], opts: { yaw?: number; rough?: number; metal?: number; snow?: number; emissive?: number; topColor?: [number, number, number]; pitch?: number } = {}) {
+  box(center: V3, w: number, h: number, d: number, color: [number, number, number], opts: { yaw?: number; rough?: number; metal?: number; snow?: number; emissive?: number; topColor?: [number, number, number]; pitch?: number; sway?: number } = {}) {
     const hw = w / 2, hh = h / 2, hd = d / 2;
     const yaw = opts.yaw ?? 0;
     const pitch = opts.pitch ?? 0;
@@ -75,14 +75,15 @@ export class PropBuilder {
     ];
     void cp; void sp;
     const rough = opts.rough ?? 0.85, metal = opts.metal ?? 0, snow = opts.snow ?? 1, em = opts.emissive ?? 0;
+    const sway = opts.sway ?? 0;
     const top = opts.topColor ?? color;
     // outward-facing quads
-    this.quad(P[4], P[5], P[6], P[7], color, rough, metal, snow, 0, em); // +Z
-    this.quad(P[1], P[0], P[3], P[2], color, rough, metal, snow, 0, em); // -Z
-    this.quad(P[5], P[1], P[2], P[6], color, rough, metal, snow, 0, em); // +X
-    this.quad(P[0], P[4], P[7], P[3], color, rough, metal, snow, 0, em); // -X
-    this.quad(P[7], P[6], P[2], P[3], top, rough, metal, snow, 0, em); // top
-    this.quad(P[0], P[1], P[5], P[4], color, rough, metal, snow, 0, em); // bottom
+    this.quad(P[4], P[5], P[6], P[7], color, rough, metal, snow, sway, em); // +Z
+    this.quad(P[1], P[0], P[3], P[2], color, rough, metal, snow, sway, em); // -Z
+    this.quad(P[5], P[1], P[2], P[6], color, rough, metal, snow, sway, em); // +X
+    this.quad(P[0], P[4], P[7], P[3], color, rough, metal, snow, sway, em); // -X
+    this.quad(P[7], P[6], P[2], P[3], top, rough, metal, snow, sway, em); // top
+    this.quad(P[0], P[1], P[5], P[4], color, rough, metal, snow, sway, em); // bottom
   }
 
   /** Tapered cylinder from a to b. */

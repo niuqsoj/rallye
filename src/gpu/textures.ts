@@ -57,15 +57,17 @@ export function makeTerrainLayers(): TextureData[] {
       return [r, g, b];
     }
     if (tile === 2) {
-      // Rock
+      // Rock: warped strata, fine grain and thin cracks instead of heavy blobs.
       const warp = tileFbm(u * 4, v * 4, 4, 3, 71) - 0.5;
-      const strata = Math.sin((v * 9 + warp * 2.2) * Math.PI * 2) * 0.5 + 0.5;
-      const n = tileFbm(u * 8, v * 8, 8, 4, 83);
-      const crack = tileFbm(u * 6 + warp, v * 10, 6, 3, 97);
-      const k = 0.55 + n * 0.5 + strata * 0.12 + (f - 0.5) * 0.12;
+      const strata = Math.sin((v * 7 + warp * 2.4 + tileFbm(u * 2.5, v * 2.5, 3, 2, 89) * 0.8) * Math.PI * 2) * 0.5 + 0.5;
+      const n = tileFbm(u * 7, v * 7, 7, 4, 83);
+      const n2 = tileFbm(u * 18, v * 18, 18, 3, 101);
+      const crack = tileFbm(u * 5 + warp * 0.8, v * 8, 5, 3, 97);
+      const k = 0.58 + n * 0.42 + strata * 0.1 + (n2 - 0.5) * 0.18 + (f - 0.5) * 0.14;
       let r = 124 * k, g = 120 * k, b = 114 * k;
-      if (crack < 0.34) { r *= 0.62; g *= 0.62; b *= 0.64; }
-      r += (n - 0.5) * 20; b += 6;
+      if (crack < 0.23) { r *= 0.78; g *= 0.78; b *= 0.8; }
+      if (crack > 0.72) { r *= 1.08; g *= 1.07; b *= 1.04; }
+      r += (n - 0.5) * 22 + (strata - 0.5) * 10; b += 7;
       return [r, g, b];
     }
     // Snow
