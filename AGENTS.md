@@ -2,6 +2,7 @@
 
 Read this before changing code. It is the working agreement for coding agents in this repo.
 
+- Repository: [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main`, MIT license, GitHub Actions CI)
 - Player/developer overview, controls and measured results: [`README.md`](README.md)
 - Full product + engineering brief (recreating or extending the game): [`PROMPT.md`](PROMPT.md)
 - Keep all three documents in sync when behaviour, controls, content counts, test coverage or verification claims change.
@@ -12,16 +13,16 @@ Read this before changing code. It is the working agreement for coding agents in
 - **Stack:** Vite 7 + TypeScript 5.9 (strict) + raw WebGPU / WGSL + DOM/CSS UI + Web Audio; Vitest for tests. No 3D engine, no UI framework, no backend.
 - **Runtime dependencies:** only the bundled Fontsource fonts (`@fontsource/barlow`, `@fontsource/barlow-condensed`, `@fontsource/ibm-plex-mono`). Everything else is local code. No runtime network requests.
 - **Dev server:** `http://localhost:5173/` (`npm run dev`, Vite falls through to the next free port if 5173 is busy).
-- **Production build:** `npm run build` → `dist/`; serve with `npm run serve` (default `http://localhost:4173/`), `npm run serve -- <port>`, or `npm run serve:auto` (starts at 8092, increments up to 12 times if busy). Verification used `node tools/serve.mjs 8092`, plus another free port (`8103`) when 8092 was owned by another project.
-- **Verified on:** Windows Chrome 159 through `chrome-devtools` MCP / `wsl-chrome-bridge`; adapter `nvidia` / `ampere` (RTX 3050 Ti Laptop), `software: false`; 59.95 fps avg / 16.9 ms p95 at High and Ultra with the window foreground on a 60 Hz display; cockpit view 59.95 fps avg / 16.9 ms p95 at High (2005×1255 internal, renderScale 1.0) in the latest pass. Cars verified grounded (model-frame pose + per-wheel travel) and first-person views verified on all three cars (see README Verification).
+- **Production build:** `npm run build` → `dist/`; serve with `npm run serve` (default `http://localhost:4173/`), `npm run serve -- <port>`, or `npm run serve:auto` (starts at 8092, increments up to 12 times if busy). Verification used `node tools/serve.mjs 8092`, plus free ports `8103` and `8117` when earlier ports were owned by other projects.
+- **Verified on:** Windows Chrome 159 through `chrome-devtools` MCP / `wsl-chrome-bridge`; adapter `nvidia` / `ampere` (RTX 3050 Ti Laptop), `software: false`. Original full pass measured 59.95 fps avg / 16.9 ms p95 at High and Ultra with the window foreground on a 60 Hz display; the current-build cockpit recheck measured 59.95 fps avg / 16.9 ms p95 at High (2005×1255 internal, renderScale 1.0). Cars verified grounded (model-frame pose + per-wheel travel) and first-person views verified on all three cars (see README Verification).
 - **Tests:** 5 Vitest files, 18 tests (`npm test`, ~25 s; the autopilot suite runs all nine stage/car combinations in Node). `npm run build` currently passes.
 - **Persistence keys:** `rallye.settings.v1`, `rallye.records.v1`, `rallye.championship.v1`, `rallye.champbest.v1` in `localStorage`; ghosts in IndexedDB database `rallye-ghosts`, store `ghosts`, keyed `${stage}|${car}`.
-- **Artifacts:** `dist/` and `node_modules/` are git-ignored by `.gitignore`. Only the curated PNGs in `shots/final/` (used by the README gallery) and `shots/models/` (Blender previews) are tracked; other captures under `shots/` are ignored. `public/models/*.glb`, `cars.json`, the `.blend` sources and the `assets_src/blender/` generator scripts are tracked source assets. CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests.
+- **Artifacts:** `dist/` and `node_modules/` are git-ignored by `.gitignore`. Only the curated PNGs in `shots/final/` (used by the README gallery) and `shots/models/` (Blender previews) are tracked; other captures under `shots/` are ignored. `public/models/*.glb`, `cars.json`, the `.blend` sources and the `assets_src/blender/` generator scripts are tracked source assets. `LICENSE` (MIT), `package-lock.json`, `.gitattributes` and CI (`.github/workflows/ci.yml`) are tracked; CI runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests (initial push run `52586118987` passed). `npm audit --omit=dev` is clean; dev-only advisories remain in Vitest 3.x (`tinypool`, `@vitest/mocker`).
 
 ## Commands
 
 ```bash
-npm install
+npm ci                 # reproducible install from package-lock.json (CI uses Node 22; local Node 24 tested)
 npm run dev            # Vite dev server, http://localhost:5173/
 npm test               # vitest run (5 files, 18 tests)
 npm run build          # tsc --noEmit && vite build -> dist/
@@ -61,8 +62,10 @@ npm run serve:auto     # free port starting at 8092
 | `src/gpu/textures.ts` | CPU procedural tiles (`makeTerrainLayers`, `makeRoadLayers`), banner atlas canvas (`makeBannerData`), box-filter mip chain, 2D upload + texture-array upload. |
 | `src/gpu/gltf.ts` | Minimal GLB parser: merges primitives by material/role, applies node world transforms, extracts wheel/steering pivots; keeps cabin-node parts (`cabin`) in separate buckets, derives `steerAxis` from the steering-wheel mesh plane; cabin hulls arrive already open from Blender (no runtime index cut); procedural fallback car if a model fails to load. |
 | `public/models/` | Final GLBs + `cars.json` contract metadata. |
-| `assets_src/blender/` | `rlib.py`, `build_aigle_r4.py`, `build_nord_73.py`, `build_vif_s2.py`, `inspect_glb.py`, `.blend` sources. |
-| `tests/` | `physics.test.ts`, `track.test.ts`, `autopilot.test.ts`, `gltf.test.ts`, `camera.test.ts`, `helpers.ts` (`flatTrack` stub). |
+| `assets_src/blender/` | `rlib.py` (incl. `cabin_cutter` / `Canopy.headliner` / roof-overlay helpers), `build_aigle_r4.py`, `build_nord_73.py`, `build_vif_s2.py`, `inspect_glb.py`, `.blend` sources. |
+| `tests/` | `physics.test.ts` (10 tests incl. reverse and turn-in/slip), `track.test.ts` (1), `autopilot.test.ts` (1, asserts all nine runs), `gltf.test.ts` (1), `camera.test.ts` (5, cabin geometry/mount/shake), `helpers.ts` (`flatTrack` stub). |
+| `.github/workflows/ci.yml` | GitHub Actions CI on Node 22: `npm ci` → `npm test` → `npm run build`. |
+| `LICENSE`, `.gitattributes`, `.gitignore` | MIT license; LF normalization + binary attributes for PNG/GLB/Blend/fonts; ignore rules for dependencies, build output, scratch and non-curated shots. |
 | `tools/serve.mjs` | Static server for `dist/` (`[port]`, `--auto`, MIME map, COOP header). |
 
 ## Invariants and gotchas
@@ -168,7 +171,8 @@ Real-GPU evidence **must** come from the global `chrome-devtools` MCP server (ba
     - Full stage without waiting: click/start then loop `__rallye.simulate(15)` while `state().screen === 'race'` (with autopilot enabled); check `results` and click `.results-actions [data-action="results-action"][data-act="next|retry|toGarage|toMenu"]`.
     - Ghost load check: after a saved run, `start({ ghost: true, ... })` → `state().ghostLoaded === true` and `ghostSamples > 0`.
     - Photo mode: `openPhoto({pos, yaw, pitch, fov, hideUI})` → wait a frame → screenshot; `capture()` returns the PNG readback; `closePhoto()`.
-    - Camera views: `setCamera('cockpit' | 'hood' | 'chase')` (or `__game.cam.cycle()`); in cockpit, hold `__rallye.control({ throttle: 0, brake: 0, steer: 1, handbrake: 1 })` at standstill to check the steering wheel turns clockwise about the tilted column; `openPhoto` from a cockpit session must render the normal exterior car (glass, full hull).
+    - Camera views: `setCamera('cockpit' | 'hood' | 'chase')` (or `__game.cam.cycle()`); in cockpit, hold `__rallye.control({ throttle: 0, brake: 0, steer: 1, handbrake: 1 })` at standstill to check the steering wheel turns clockwise about the tilted column; `openPhoto` from a cockpit session with an exterior pose must render the normal exterior car (glass, full hull). Fixed-mount check: set shake to 0, teleport to speed and alternate steer ±1; `__game.currentCamera.forward` dotted with the car's lateral heading axis should stay near 0 (observed 0.001–0.003) while aiming within 0.999 of the heading.
+    - Reverse check: stop with handbrake, hold `brake: 1` for ~1.2 s → `state().gear === -1` and speed is negative (~24 km/h in the last pass); then hold `throttle: 1` for ~2 s → gear selects 1 and speed turns positive (~29 km/h).
     - Grounding check on a real stage: compare `v.visualPose(1).p.y` with `track.surfaceAt(...)` and, per GLB wheel (physics indices `[1,0,3,2]`), the rendered tyre bottom (`pose.p + q·(localX, R + travel, localZ) − q·(0, R, 0)`) against the surface height.
 11. After verification, close pages/profiles you started when finished, and leave the static server only if useful (document the URL in your report).
 12. Stop only servers you launched; do not kill unrelated Chrome windows or other projects' servers.
@@ -180,7 +184,7 @@ Real-GPU evidence **must** come from the global `chrome-devtools` MCP server (ba
 - `CarDef.physics` lives in `src/config.ts`; tyre model constants (`TIRE_B/C/E`, `KAPPA_PEAK`, `ALPHA_PEAK`, `ROAD_MU`) are at the top of `src/physics.ts`; slide/launch balance is tuned through `rearGrip` and `tractionCap`. Current measured values on flat road: tarmac 0–100 km/h ≈ 3.4 s Aigle, 5.3 s Nord, 7.5 s Vif; braking 100–0 ≈ 41 m on Aigle; test-scenario lateral grip ≈ 1.10 g tarmac / 0.92 g gravel / 0.54 g snow. Reverse: automatic R engages after ~0.21 s observed (0.16 s timer + pedal smoothing) and reaches >18 km/h within 1.8 s on all cars. These are the reference points for regression.
 - Autopilot completion times on the generated stages are a good regression signal: `npx vitest run tests/autopilot.test.ts` asserts all nine finish with zero off-road time and exactly one initial reset; current times are ~198–211 s alpine, ~221–233 s forest, ~325–345 s snow (snow is deliberately conservative after the loose-tail tuning). A sudden jump or a non-finisher usually means steering/pacenote sign regressions, a track validation retry shift, or friction/traction changes; the test now fails instead of only logging.
 - Do not weaken tests to make a broken change pass; fix the model or update the benchmark deliberately and document it in README + PROMPT.
-- Stage benchmarks in `STAGES[*].benchmarks` are tuned around autopilot pace (silver/silver/bronze with a little human headroom); championship targets are derived sums in `Game.champTargets()` (gold=elite, silver=national, bronze=club). Keep README's listed times in sync if you change them.
+- Stage benchmarks in `STAGES[*].benchmarks` were calibrated before the handling pass (silver/silver/bronze with human headroom) and were not retuned afterwards; championship targets are derived sums in `Game.champTargets()` (gold=elite, silver=national, bronze=club). The current autopilot is deliberately conservative on snow (~325–345 s, slower than the 290 s bronze), so treat the autopilot suite as a stability/finish guard rather than benchmark parity. Keep README's listed times in sync if benchmarks are retuned.
 
 ## Workflow expectations and definition of done
 
@@ -197,4 +201,5 @@ Real-GPU evidence **must** come from the global `chrome-devtools` MCP server (ba
 - Manual real-window confirmation of entering/exiting fullscreen via button/`F`/browser exit (automation limitation above).
 - Optional: real-time gamepad hardware verification (code path exists; bridge Chrome has no physical pad attached), mobile/touch controls, recorded TV-style replays, and photomode exposure/time-of-day controls are not implemented.
 - The GLB hulls now have a real Blender cabin opening, interior-material inner walls, headliner and A/C-pillar trims; the runtime `cockpitIndices` cut was removed. Rerunning `build_*.py` must keep the cabin aperture clear (`inspect_glb.py`, `tests/camera.test.ts`). `Canopy.transverse` had been crossing the canopy underside (k 3→11 wrapping down the ring); it now goes across the roof through k 0 to −k_from, so painted roof headers are on the roof rather than at beltline height. The rest of the interior is static geometry (no moving wipers/needles; the steering wheel is animated).
-- `assets_src/blender` contains generator scripts and `.blend` files; rerun `inspect_glb.py` after any Blender change. Keep `cars.json` in sync with the exported GLBs.
+- `assets_src/blender` contains generator scripts and `.blend` files; rerun `inspect_glb.py --cars-json` after any Blender change. Keep `cars.json` in sync with the exported GLBs. `Canopy.transverse` now crosses the roof via negative k; do not revert it to the old `k_to = 11` wrap, which put headers under the canopy.
+- Dev-only `npm audit` advisories in the Vitest 3.x chain are known and accepted for now; production dependency audit is clean.

@@ -7,6 +7,8 @@
 
 **Related docs:** [`README.md`](README.md) — play, controls, architecture summary, screenshots and measured results. [`AGENTS.md`](AGENTS.md) — repository map, code invariants, pitfalls and the real-browser verification workflow.
 
+**Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main`, MIT, GitHub Actions CI).
+
 **Current delivery snapshot (December 2026):** the game described below is implemented and verified. See [Current delivery snapshot](#current-delivery-snapshot) at the end for exact test counts, measured performance, known caveats and asset locations.
 
 ---
@@ -49,7 +51,7 @@ The game must be playable start-to-finish, look like a deliberate racing product
 - **Procedural Web Audio** for all sound (synthesised engine, tyres, wind, turbo, impacts, countdown, chime, ambient pad). No audio files.
 - **Local storage:** `localStorage` for settings/records/championship state, IndexedDB for ghost runs.
 - **Assets:** original car models authored in Blender and exported as GLB; procedural textures, terrain, vegetation, props and banners generated at runtime on CPU/Canvas. Fonts are self-hosted Fontsource packages (`@fontsource/barlow`, `@fontsource/barlow-condensed`, `@fontsource/ibm-plex-mono`). No external image, audio or model downloads at runtime.
-- **Dev/preview:** `npm run dev` → `http://localhost:5173/`; `npm run build` → `dist/`; `npm run serve` → static server on 4173, `npm run serve -- 8092` explicit, `npm run serve:auto` starts at 8092.
+- **Dev/preview:** `npm ci` for a reproducible install from `package-lock.json`; `npm run dev` → `http://localhost:5173/`; `npm test` → 5 Vitest files / 18 tests; `npm run build` → `dist/`; `npm run serve` → static server on 4173, `npm run serve -- 8092` explicit, `npm run serve:auto` starts at 8092. GitHub Actions CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests.
 
 ## 5. Mandatory product requirements
 
@@ -108,7 +110,7 @@ The game must be playable start-to-finish, look like a deliberate racing product
 | `nord` | Nord 73 | RWD classic, 5-speed | 225 hp / 1080 kg | `nord_73.glb` | Boxy 1970s coupé, round headlights, chrome bumpers, ducktail; loose-tail character. |
 | `vif` | Vif S2 | FWD hot hatch, 6-speed | 265 hp / 1050 kg | `vif_s2.glb` | Compact 1990s-style hatch, wide arches, roof scoop/spoiler, white multi-spoke rims; eager and handbrake-friendly. |
 
-Each car has three liveries (primary/secondary/rim colours), UI stat bars (speed/accel/grip/drift) plus power/weight, first-person anchors `views: { eye, hood }` in model space (driver eye inside the cabin; bonnet camera above the hood ahead of the windscreen base), and a complete physics config. GLB contract: metres, +Y up, +Z front, +X car-left, origin on ground between axles, nodes `body, glass, trim, interior, steering_wheel, lamp_front, lamp_rear, plate_front, plate_rear, wheel_FL/FR/RL/RR` (wheel origins at wheel centres, identity rotation; `interior`/`steering_wheel` parts are recognised as cabin parts by the loader). Cars are fictional; no real brands.
+Each car has three liveries (primary/secondary/rim colours), UI stat bars (speed/accel/grip/drift) plus power/weight, first-person anchors `views: { eye, hood }` in model space (driver eye inside the cabin; bonnet camera above the hood ahead of the windscreen base), and a complete physics config. GLB contract: metres, +Y up, +Z front, +X car-left, origin on ground between axles, nodes `body, glass, trim, interior, steering_wheel, lamp_front, lamp_rear, plate_front, plate_rear, wheel_FL/FR/RL/RR` (wheel origins at wheel centres, identity rotation; `interior`/`steering_wheel` parts are recognised as cabin parts by the loader). The hull deck is opened over the cabin in Blender with interior-material inner walls, headliner and A/C-pillar trims (no runtime mesh cut). Cars are fictional; no real brands.
 
 ### 7.3 Modes and progression
 
@@ -152,6 +154,7 @@ Each car has three liveries (primary/secondary/rim colours), UI stat bars (speed
 | Peak lateral grip in test scenario | ~1.10 g tarmac, ~0.92 g gravel, ~0.54 g snow (ordering tarmac > gravel > snow is asserted) |
 | Handbrake rotation | ≳ 80° yaw change in the test, car remains upright |
 | Reverse/forward | automatic R selected in ~0.21 s; all cars exceed 18 km/h in reverse within 1.8 s, then brake and launch forward cleanly; manual downshift-to-R path also tested |
+| Turn-in + slide (70 km/h tarmac, steer 0.7, 0.8 s, throttle 0.25) | yaw ≈ 23.8–27.2°; max rear slip ≈ 0.52 Nord / 0.71 Vif / 0.94 Aigle; all three exceed the test thresholds and stay upright |
 | Long-run stability | 10–15 s sweeps and autopilot runs show no NaN, no tunneling; resets only on genuine off-road/rollover |
 
 These are regression anchors, not absolute realism claims; tune with tests and play feel together. Avoid settings that cause wheelspin runaway or pitch/wheel-hop oscillations.
@@ -167,7 +170,7 @@ These are regression anchors, not absolute realism claims; tune with tests and p
 ### 8.4 Benchmarks and autopilot
 
 - `src/autopilot.ts`: pure-pursuit steering with stronger countersteer-derived yaw damping and edge avoidance, curvature-based corner speed planning with braking distance, per-surface lateral grip budgets (0.58 g tarmac, 0.43 g gravel, 0.16 g snow) and deceleration (4.2/3.4/2.2 m/s²), top speeds 36/30/17 m/s, hysteresis slip throttle control (countersteer dominates when sliding; low-speed wheelspin is cut with hold so it cannot pulse or stall launch) and reverse-out unstick logic. `tests/autopilot.test.ts` asserts all nine stage/car combinations finish in Node with zero off-road time and exactly one initial reset; current times ≈198–211 s alpine, 221–233 s forest, 325–345 s snow. Use it for regression, automated screenshots and fast-forwards, not as the definition of human fun.
-- Benchmarks (see table above) are set around autopilot pace with a little human headroom so a clean automatic run earns roughly silver/silver/bronze and a skilled human can chase gold.
+- Benchmarks (see table above) were calibrated before the handling pass around human/autopilot pace so a clean automatic run could earn roughly silver/silver/bronze, with gold for a skilled human. They were not retuned after loosening the cars: the current autopilot now runs the snow stage deliberately conservatively (~325–345 s, slower than the 290 s bronze benchmark), while alpine/forest remain close to the original pace. Treat benchmarks as product targets and the autopilot suite as a stability/finish regression, not a parity check.
 
 ## 9. Presentation specification
 
@@ -228,14 +231,15 @@ These are regression anchors, not absolute realism claims; tune with tests and p
 
 ### Automated
 
-- `npm test` → 5 Vitest files / 18 tests: physics scenarios (including prompt automatic/manual reverse and model-frame grounding: model root on the road at rest, tyre bottoms within 8 mm while braking/cornering, per-wheel travel, ghost `modelPose`), track+world generation for all stages, autopilot all nine combos (asserting finish, zero off-road, one initial reset), GLB parsing integrity, and first-person camera/cockpit geometry (per-car anchors inside bounds, steering-axis tilts 22/24/21°, open hull with no runtime cut buffer, real interior headliner, fixed straight-ahead stabilised mount, bounded dynamic shake). Tests must stay deterministic and under ~30 s.
+- `npm ci` → clean lockfile install; `npm test` → 5 Vitest files / 18 tests: physics scenarios (including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding: model root on the road at rest, tyre bottoms within 8 mm while braking/cornering, per-wheel travel, ghost `modelPose`), track+world generation for all stages, autopilot all nine combos (asserting finish, zero off-road, one initial reset), GLB parsing integrity, and first-person camera/cockpit geometry (per-car anchors inside bounds, steering-axis tilts 22/24/21°, open hull with no runtime cut buffer, real interior headliner, fixed straight-ahead stabilised mount, bounded dynamic shake). Tests must stay deterministic and under ~30 s.
+- GitHub Actions CI (`.github/workflows/ci.yml`, Node 22) runs `npm ci`, `npm test` and `npm run build`; the initial pushed commit passed the workflow (run `52586118987`).
 - `npm run build` → `tsc --noEmit && vite build`; no errors.
 - `tests/helpers.ts` `flatTrack(surface)` stub is the canonical repeatable surface for physics metrics.
 
 ### Real browser
 
 - Use the global `chrome-devtools` MCP backed by `wsl-chrome-bridge` (Windows Chrome) and load the `chrome-webgpu-verify` skill; run preflight. Do not launch `chrome.exe` directly from `/mnt/c`. Never report real-GPU FPS from headless/SwiftShader.
-- Build and serve `dist/` over `http://localhost` on a free port (verification used 8092, and 8103 while 8092 was occupied). Confirm page identity via title and `window.__rallye.ready/info`.
+- Build and serve `dist/` over `http://localhost` on a free port (verification used 8092, 8103 and 8117 when earlier ports were occupied by other projects). Confirm page identity via title and `window.__rallye.ready/info`.
 - Check adapter (`software:false`, real Nvidia/AMD/Intel hardware; on this machine Nvidia Ampere), console messages (only Windows `powerPreference` warning allowed), WebGPU validation clean, and `device.lost` handling.
 - Exercise: title; language switch + persistence; settings controls; garage selections; start stage; countdown skip or real countdown; keyboard driving (accel, steering direction, handbrake); camera cycle (chase → bonnet → cockpit, wheel turns clockwise for right lock about its tilted column, Photo Mode from cockpit still renders the exterior car); pause overlay; Photo Mode entry/capture/exit; fast-forward to stage results; retry; time-attack ghost reload (`ghostLoaded`, `ghostSamples`); championship rounds → next → final; records persistence across reload.
 - Grounding checks: rendered car root and tyre bottoms vs `surfaceAt` at rest, in braking/cornering, on a banked corner, after `reset()` and for the ghost; screenshots must show tyre contact, not hovering cars. Check low-angle Photo Mode close-ups for all three cars.
@@ -279,12 +283,13 @@ These are regression anchors, not absolute realism claims; tune with tests and p
 
 ## 15. Current delivery snapshot
 
+- **Repository & delivery:** public GitHub repo [niuqsoj/rallye](https://github.com/niuqsoj/rallye), default branch `main`, MIT license (`LICENSE`, `package.json`), CI + license badges in `README.md`, `.gitattributes`, `.gitignore`, `package-lock.json` synchronized with `package.json`, and `.github/workflows/ci.yml` (Node 22: `npm ci`, `npm test`, `npm run build`). Initial push CI run `52586118987` passed in 43 s.
 - **Files:** see the project layout in `README.md`; `src/` has 21 TS modules (16 top-level + 5 under `render/` and `gpu/`) + 17 WGSL shader files; `public/models/` has three GLBs + `cars.json`; `assets_src/blender/` has builder scripts, `.blend` files and `inspect_glb.py`; `shots/final/` holds ten curated gallery screenshots (captured before the cabin/handling pass; grounded cars, fresh profile) and `shots/models/` holds Blender previews; both PNG sets are tracked for the GitHub README.
-- **Tests:** 5 files / 18 tests pass; `npm run build` passes; production bundle ~278 KB JS (91 KB gzip) + 56 KB CSS (9.8 KB gzip) + local fonts + ~4.2 MB GLBs.
+- **Tests:** `npm ci` passes; 5 files / 18 tests pass; `npm run build` passes; production bundle ~278 KB JS (91 KB gzip) + 56 KB CSS (9.8 KB gzip) + local fonts + ~4.2 MB GLBs. `npm audit --omit=dev` reports zero production vulnerabilities; dev-only advisories remain in the Vitest 3.x toolchain (`tinypool`, `@vitest/mocker`).
 - **Autopilot:** all nine stage/car combos complete in Node and are asserted (alpine 198.3–211.3 s, forest 220.7–233.0 s, snow 325.3–345.1 s), zero off-road, one initial reset event. Earlier fast-forwarded live runs (before the handling pass) gave stage times like 197.8 s (alpine Aigle, silver) and 200.2/219.2/293.0 s for a National championship; stage benchmarks were not retuned in this pass.
 - **Measured on RTX 3050 Ti Laptop / Chrome 159 / 60 Hz:** Earlier full pass: High title 59.95 fps avg, p95 16.8 ms; High alpine 59.95 fps, p95 16.9 ms; Ultra alpine 59.95 fps, p95 16.9 ms. Current-build cockpit recheck (High, alpine, autopilot, window foreground, 8 s): 59.95 fps avg, p95 16.9 ms, 2005×1255 internal, renderScale 1.0, 480 frames. Adapter `nvidia/ampere`, `software:false`.
 - **First-person views:** current build re-exported all three GLBs from Blender with the hull opened over the cabin, interior-material inner walls, headliner and A/C-pillar trims; the runtime `cockpitIndices` cut was removed. Verified in real Chrome for all three cars in cockpit view on alpine day plus Nord on snow night, and bonnet view for all three: dashboard, seats, cage, headliner and inner pillar edges are visible; no glass tint, blocking deck strips or painted ribbons across the cabin. First-person views use the stabilised heading + road-plane mount (no steering look-pan or roll sway); holding hard right/left at ~70 km/h gave lateral camera aim 0.001–0.003 against the car heading with shake off. Steering wheel rotation, `C` cycle restoration and Photo Mode from a cockpit session rendering the full exterior car remain intact. Dynamic shake scales with driving load and is exactly off at setting 0.
-- **Known caveats:** fullscreen entry is blocked under CDP/bridge automation and only the graceful-rejection path is verified there; physical gamepad hardware, touch controls, recorded replays, manual transmission nuance and true Chrome iGPU performance were not exercised; `dist/`, `node_modules/` and non-curated `shots/` files are git-ignored (curated `shots/final/*.png` and `shots/models/*.png` are tracked).
+- **Known caveats:** fullscreen entry is blocked under CDP/bridge automation and only the graceful-rejection path is verified there; physical gamepad hardware, touch controls, recorded replays, manual transmission nuance and true Chrome iGPU performance were not exercised; `dist/`, `node_modules/` and non-curated `shots/` files are git-ignored (curated `shots/final/*.png` and `shots/models/*.png` are tracked); dev-only npm audit advisories remain in Vitest 3.x.
 - **Good next prompts:** “Add a recorded TV-style replay system for finished stages and export a shareable clip”; “Add real-time gamepad QA with a standard gamepad and tune force feedback”; “Add photo-mode exposure and time-of-day controls”; “Tune snow handling and Vif launch pace with playtest feedback while keeping physics tests green”; “Run a manual fullscreen pass in a regular Chrome window and update the caveat.”
 
 ---

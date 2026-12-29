@@ -1,5 +1,8 @@
 # RALLYE — Tarmac & Dirt
 
+[![CI](https://github.com/niuqsoj/rallye/actions/workflows/ci.yml/badge.svg)](https://github.com/niuqsoj/rallye/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU + WGSL + TypeScript, no 3D engine). Three original stages, three original cars, a weighty simcade driving model, a full bilingual (English / Français) interface, time attack with a local best-run ghost, and a three-round championship.
 
 **Status:** complete single-player release, verified December 2026 in real Windows Chrome on an NVIDIA RTX 3050 Ti via WebGPU. See [Verification](#verification) for measurements and the one fullscreen-automation caveat.
@@ -11,15 +14,16 @@ A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU
 | ![Garage](shots/final/garage-fr.png) | ![Alpine stage](shots/final/race-alpine-ultra.png) |
 | ![Snow stage](shots/final/race-snow-fr.png) | ![Photo mode](shots/final/photo-snow-fr.png) |
 
-**Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
+**Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) · **License:** [MIT](LICENSE) · **Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
 
 ## Play
 
 Requires a desktop browser with **WebGPU** (recent Chrome or Edge) and hardware acceleration enabled. There is no WebGL fallback.
 
 ```bash
-npm install
+npm ci                 # reproducible install from package-lock.json (Node 22+)
 npm run dev            # Vite dev server → http://localhost:5173/
+npm test               # 5 Vitest files, 18 tests
 # or build and serve the static site:
 npm run build          # tsc --noEmit && vite build → dist/
 npm run serve          # http://localhost:4173/
@@ -122,7 +126,7 @@ The vehicle simulation is pure TypeScript (`src/physics.ts`), deterministic at a
 - Collisions with guardrails / walls / fences, spatial-hashed tree and rock colliders, chassis underside contacts for jumps and rollovers, automatic off-road and rollover recovery, and manual reset.
 - Surface-aware particles and audio driven from the same wheel telemetry.
 
-Automated scenarios in `tests/physics.test.ts` cover acceleration and shifting for all three cars, 100–0 km/h braking distance, constant-steering stability, handbrake rotation, surface grip ordering (≈1.10 g tarmac, ≈0.92 g gravel, ≈0.54 g snow), prompt automatic/manual reverse and forward transition, settling on a real generated stage, and model-frame grounding (model root on the road at rest, every rendered tyre bottom within 8 mm of the flat road while braking and cornering, with per-wheel suspension travel spread; ghost `modelPose` conversion). `tests/autopilot.test.ts` drives all nine stage/car combinations with a pure-pursuit + curvature-braking autopilot (`src/autopilot.ts`, with yaw countersteer, hysteresis slip-throttle control and unstick recovery) and asserts every run: all nine finish (about 198–211 s alpine, 221–233 s forest, 325–345 s snow — snow is deliberately conservative) with no off-road time and one initial reset event.
+Automated scenarios in `tests/physics.test.ts` cover acceleration and shifting for all three cars, 100–0 km/h braking distance, eager turn-in with rear slip under mid-corner throttle, constant-steering stability, handbrake rotation, surface grip ordering (≈1.10 g tarmac, ≈0.92 g gravel, ≈0.54 g snow), prompt automatic/manual reverse and forward transition, settling on a real generated stage, and model-frame grounding (model root on the road at rest, every rendered tyre bottom within 8 mm of the flat road while braking and cornering, with per-wheel suspension travel spread; ghost `modelPose` conversion). `tests/autopilot.test.ts` drives all nine stage/car combinations with a pure-pursuit + curvature-braking autopilot (`src/autopilot.ts`, with yaw countersteer, hysteresis slip-throttle control and unstick recovery) and asserts every run: all nine finish (about 198–211 s alpine, 221–233 s forest, 325–345 s snow — snow is deliberately conservative) with no off-road time and one initial reset event.
 
 ## Audio
 
@@ -145,19 +149,21 @@ src/world.ts / src/geometry.ts  terrain/road meshes, procedural trees/rocks/gras
 src/physics.ts             vehicle dynamics
 src/autopilot.ts           verification/demo driver with unstick recovery
 src/render/renderer.ts     WebGPU device, layouts, pipelines, passes, readback, adaptive-resolution target manager
-src/render/camera.ts       chase / bonnet / cockpit camera rig (per-car first-person anchors)
+src/render/camera.ts       chase / bonnet / cockpit rig, stabilised first-person mount, dynamic shake
 src/render/particles.ts    particle pool
 src/render/shaders/*.wgsl  WGSL modules (common, sky, terrain, road, prop, car, particles, weather, shadow, SSR, bloom, composite, FXAA)
 src/gpu/textures.ts        procedural texture layers, mip generation, banner atlas drawing
 src/gpu/gltf.ts            minimal GLB parser/loader + procedural fallback car
 public/models/*.glb        original Blender-authored cars (+ cars.json contract metadata)
 assets_src/blender/        generator scripts, .blend sources and GLB inspector for the cars
-tests/                     Vitest suites (physics, track/world, autopilot, glTF, first-person camera) + helpers
+tests/                     Vitest suites (18 tests: physics, track/world, autopilot, glTF, camera/cabin) + helpers
+.github/workflows/ci.yml   GitHub Actions CI: npm ci → npm test → npm run build (Node 22)
 tools/serve.mjs            production static server (dist/, optional port, --auto)
 shots/final/               curated verification screenshots (see gallery below)
 shots/models/              Blender preview renders of the three cars
 AGENTS.md                  repository guide for coding agents
 PROMPT.md                  full product + engineering build brief
+LICENSE                    MIT license
 ```
 
 Total car geometry is ~152k triangles across the three GLBs (49–53k each, wheels ~5k each; the Blender cabin pass added the inner hull walls, headliner and pillar trims). `dist/` and `node_modules/` are git-ignored; run a build before serving. The curated PNGs under `shots/final/` and `shots/models/` are tracked so the README gallery renders on GitHub, while other files under `shots/` are ignored. GitHub Actions CI runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests (`.github/workflows/ci.yml`).
@@ -166,40 +172,46 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 
 ### Automated tests and build
 
-- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (including prompt automatic/manual reverse), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, now asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (per-car eye/bonnet anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, fixed straight-ahead stabilised first-person mount, bounded dynamic shake disabled at 0). The autopilot suite is the slowest (~25 s total).
-- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts).
-- The production build was served with `node tools/serve.mjs 8092` and tested at `http://localhost:8092/`; later passes used other free ports (`8103`, then `8117` when 8092/8103 were occupied by other projects).
+- `npm ci` — clean install from the synchronized `package-lock.json` passes; runtime dependencies are only the self-hosted Fontsource packages, with zero production audit findings.
+- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0). Runs in ~22–25 s locally; the autopilot suite is the slowest.
+- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~278 KB JS / 91 KB gzip, ~56 KB CSS / 9.8 KB gzip).
+- **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
+- The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the current cabin/handling pass when the first two were occupied by other projects).
 
 ### Real-browser verification
 
-Verified in the Windows **Chrome 159** instance through the workspace `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), using the `chrome-webgpu-verify` workspace workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
+Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), following the `chrome-webgpu-verify` workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
 
-Checks covered:
+**Current build — cabin / handling pass (served at `http://localhost:8117/`):**
 
-- **cabin / handling pass (current build, 2026-12, served at `http://localhost:8117/`):** all three cabins re-exported from Blender and checked in real Chrome in cockpit view on alpine tarmac (Aigle, Nord, Vif) plus Nord on snow at night, and bonnet view for all three. The cabin shows the open hull, dashboard, seats, roll cage, dark headliner, inner A-pillar edges and striped hood, with no glass tint or blocking deck strips and no painted ribbons across the cabin. Exterior Photo Mode captures taken from a cockpit session for all three cars render the complete car (glass, roof, body, visible interior through the windows), and Aigle's chase view stays intact. With camera shake at 0, holding hard right/left at ~70 km/h kept the cockpit camera's lateral aim at 0.001–0.003 against the car heading (fixed straight ahead). Live reverse check: holding brake selected R and reached 23.8 km/h in reverse after 1.2 s, then forward input selected 1 and reached 29.4 km/h. Power-on gravel slide in Nord produced a visible dust roost. Console clean (only the known `powerPreference` warning). Cockpit High FPS: 59.95 avg / 16.9 ms p95, 2005×1255 internal, renderScale 1.0, 480 frames over 8 s with the window foreground.
+- all three cabins re-exported from Blender and checked in cockpit view on alpine tarmac (Aigle, Nord, Vif) plus Nord on snow at night, and bonnet view for all three. The cabin shows the open hull, dashboard, seats, roll cage, dark headliner, inner A-pillar edges and striped hood, with no glass tint, blocking deck strips or painted ribbons across the cabin;
+- exterior Photo Mode captures taken from a cockpit session for all three cars render the complete car (glass, roof, body, visible interior through the windows), and Aigle's chase view stays intact;
+- fixed first-person aim: with camera shake at 0, holding hard right/left at ~70 km/h kept the cockpit camera's lateral aim at 0.001–0.003 against the car heading; dynamic shake reacts to driving load and is exactly disabled at setting 0 (also asserted in `camera.test.ts`);
+- live reverse: holding brake selected R and reached 23.8 km/h in reverse after 1.2 s; forward input then selected 1 and reached 29.4 km/h;
+- Nord power-on gravel slide produced a visible dust roost, and console output stayed clean apart from the known `powerPreference` warning;
+- cockpit FPS at High: **59.95 fps avg / 16.9 ms p95**, 2005×1255 internal, renderScale 1.0, 480 frames over 8 s with the window foreground.
+
+**Earlier full pass (pre-cabin/handling build; still the source for flows and captures not re-run since):**
+
 - title, garage, race and results screens; all three stages in play (alpine, forest, snow); stage and final championship standings;
 - ghost save, reload and successful playback (3,955 samples for the 197.8 s alpine run); stage records and championship bests persisted across reloads;
-- championship flow from the garage through all three rounds to the final standings, including results → next-stage navigation and the final medal/benchmark summary; result retry in Time Attack reloading the saved ghost;
-- pause/resume, opening Settings from pause and returning to pause, settings changes (quality, FOV, gearbox, camera, dynamic resolution, ghost, language), language switching with persistence and `<html lang>`/title/meta updates;
-- keyboard driving (acceleration, steering direction, handbrake), camera cycling (`C`), pause (`P`);
-- Photo Mode entered from the pause menu, HUD hidden, free-camera capture, and PNG readback (3.1–3.6 MB, 1712×1071 and 1803×1128 at internal resolution);
-- High and Ultra quality with adaptive resolution; frame timing after resetting perf counters;
-- model-frame grounding pass on the shipped build: title/garage for all three cars, chase view on alpine tarmac and snow, frozen low-angle Photo Mode close-ups of Aigle/Nord/Vif on the move (tyres in contact with the road, shadow at the tyre base), a 5.5%-banked corner (all four rendered tyres within 2 mm of the surface while cornering), after `reset()`, and ghost playback (loaded 3,955-sample alpine ghost seated on the road). FPS in the same session: 59.8 fps avg / 16.9 ms p95 at High, 1805×1130, renderScale 1.0.
-- earlier full-pass first-person check (before the cabin/handling pass): bonnet view for all three cars (hood visible below, road ahead, wipers framing the lower edge) and cockpit view for all three on alpine tarmac plus snow at night (per-car eye height: Aigle/Vif show the gauge cluster behind the wheel, Nord shows its long striped hood; dashboard/gauges read in sun and at night, matte headliner above, cage and pillars framed, no glass tint, no hull deck covering the cabin). Steering held right at standstill turns the wheel clockwise about its tilted column without wobble; cycling `C` back to chase restores the exterior; Photo Mode from a cockpit session renders the normal exterior car (glass, full hull, no interior fill). Cockpit FPS: 59.1 fps avg / 16.9 ms p95 at High, 1805×1133, renderScale 1.0; console clean apart from the Chrome `powerPreference` warning.
-- earlier gallery refresh (before the cabin/handling pass): all ten `shots/final/` screenshots captured from the then-current build with cleared `localStorage`/IndexedDB (fresh profile, 1602×1002 viewport): title FR/EN, garage FR (Nord 73 on Forêt des Brumes), alpine Ultra, forest FR, snow FR, two snow Photo Mode shots (HUD-less FR, chrome-visible EN), pause EN, results FR (silver, 03:17.75). All show grounded cars; Photo Mode keeps the full exterior; no console errors.
+- championship flow from the garage through all three rounds to the final standings, results → next stage, and Time Attack retry reloading the saved ghost;
+- pause/resume, Settings open/close, settings changes (quality, FOV, gearbox, camera, dynamic resolution, ghost, language), language switching with persistence and `<html lang>`/title/meta updates;
+- keyboard driving (acceleration, steering direction, handbrake), camera cycling (`C`), pause (`P`), steering wheel turning clockwise about its tilted column, and Photo Mode capture/readback (3.1–3.6 MB PNGs);
+- model-frame grounding for all three cars in title/garage/chase/Photo Mode, on a banked corner, after reset and for ghost playback; High/Ultra quality with adaptive resolution (59.95 fps avg / 16.9 ms p95 at High and Ultra);
+- ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
 
 **Fullscreen caveat:** the fullscreen button (title bar, pause menu and Settings row), `F` shortcut and state sync are implemented with the standard Fullscreen API, requested only from a user gesture and with rejection/unsupported handling. In the automated bridge Chrome session, `requestFullscreen()` was rejected for lack of a trusted user gesture, so the graceful-failure path (localized toast and Settings error; `fullscreen` stays false) was verified there rather than a real mode change. `document.fullscreenEnabled` is true; entering/exiting from a direct user click or key press in a regular Chrome window still needs a manual confirmation pass.
 
 ### Measured performance
 
-Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`:
+Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`. The title, chase and Ultra rows are from the original full pass; the current-build cockpit row was re-measured after the cabin/handling pass.
 
 | Scene | Quality | Adaptive scale / internal size | Average FPS | p95 frame time |
 | --- | --- | --- | --- | --- |
 | Title backdrop | High | 0.95 → 1712×1071 | 59.95 | 16.8 ms |
-| Col de l'Aigle (autopilot) | High | 0.95 → step up to 1.00 (1803×1128) after 3.3 s | 59.95 | 16.9 ms |
-| Col de l'Aigle (autopilot, cockpit view, current build) | High | 1.00 → 2005×1255 | 59.95 | 16.9 ms |
-| Col de l'Aigle (autopilot, cockpit view, original pass) | High | 1.00 → 1805×1133 | 59.1 | 16.9 ms |
+| Col de l'Aigle (autopilot, chase) | High | 0.95 → step up to 1.00 (1803×1128) after 3.3 s | 59.95 | 16.9 ms |
+| Col de l'Aigle (autopilot, cockpit, current build) | High | 1.00 → 2005×1255 | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot) | Ultra | 1.00 → steps up to 1.05, 1.10 (1983×1240) | 59.95 | 16.9 ms |
 
 HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/software adapters default to the Balanced preset; dynamic resolution can drop the internal scale to 0.65 (High), 0.6 (Balanced) or 0.5 (Low) while the HUD stays sharp. Because `powerPreference` is ignored on Windows, Chrome must be set to High performance in Windows Graphics settings for the dGPU to be used on hybrid laptops.
@@ -212,12 +224,13 @@ HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/s
 - Cars, liveries, sponsors, stages and sound are original and fictional; no real manufacturers or brands are represented.
 - The test API `start({ ghost })` mutates the in-memory `settings.ghost` value for that session; the Settings UI persists it to `localStorage`.
 - Clear `localStorage` and the `rallye-ghosts` IndexedDB database (or use a fresh origin/profile) for a clean first-run state; the bridge Chrome profile may keep previous test records.
+- `npm audit --omit=dev` reports zero production vulnerabilities. `npm audit` still flags dev-only advisories in the Vitest 3.x toolchain (`tinypool`, `@vitest/mocker`); fixing them requires a major Vitest upgrade and is intentionally left out of the release build.
 
 ### Screenshot gallery (`shots/final/`)
 
 `title-fr.png`, `title-en.png`, `garage-fr.png`, `race-alpine-ultra.png`, `race-forest-fr.png`, `race-snow-fr.png`, `photo-mode-en.png`, `photo-snow-fr.png`, `pause-en.png`, `results-alpine-fr.png`.
 
-All ten were captured from the production build on the real-GPU Chrome session with a fresh profile (`localStorage` + IndexedDB cleared) before the cabin/handling pass: cars sit on the road with tyres in contact in the title, garage, chase and Photo Mode views, and Photo Mode still renders the complete exterior car with glass. The current-build exterior spot checks (chase and Photo Mode on Aigle) and all first-person evidence are described under Real-browser verification; the gallery images were not regenerated for the latest pass. Car authoring previews remain in `shots/models/`.
+All ten were captured from the production build on the real-GPU Chrome session with a fresh profile (`localStorage` + IndexedDB cleared) before the cabin/handling pass: cars sit on the road with tyres in contact in the title, garage, chase and Photo Mode views, and Photo Mode renders the complete exterior car with glass. Exterior appearance after the pass was re-checked in Photo Mode on all three cars and in chase on Aigle (see Real-browser verification); the gallery PNGs themselves were not regenerated. Car authoring previews remain in `shots/models/`.
 
 ### Test API
 
@@ -250,6 +263,7 @@ __rallye.setSetting(key, value) / __rallye.ui() / __rallye.goTitle()
 - Fonts are open-source packages (`@fontsource/barlow`, `@fontsource/barlow-condensed`, `@fontsource/ibm-plex-mono`).
 - No external network requests are required at runtime; everything is served from the built site.
 - Runtime dependencies are fonts only. Dev dependencies: Vite, TypeScript, Vitest, `@webgpu/types`, `@types/node` and `playwright-core`.
+- Source, issues and CI: [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main` branch, GitHub Actions CI on Node 22).
 
 ## License
 
