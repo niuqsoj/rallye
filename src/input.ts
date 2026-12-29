@@ -1,0 +1,148 @@
+import type { VehicleInput } from './physics';
+
+const GAME_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyC', 'KeyP', 'KeyM', 'KeyF', 'KeyH', 'KeyL',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Enter', 'Escape', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
+  'BracketLeft', 'BracketRight',
+]);
+
+export class InputManager {
+  private down = new Set<string>();
+  private edges = new Set<string>();
+  private wheel = 0;
+  mouseDX = 0; mouseDY = 0;
+  private capturing = false;
+  gamepadConnected = false;
+  padName = '';
+  private prevPadButtons: boolean[] = [];
+  private padPause = false;
+
+  constructor(private target: HTMLElement) {
+    window.addEventListener('keydown', (e) => {
+      if (isFormTarget(e.target)) return;
+      if (this.capturing && GAME_KEYS.has(e.code)) e.preventDefault();
+      if (!e.repeat) this.edges.add(e.code);
+      this.down.add(e.code);
+    });
+    window.addEventListener('keyup', (e) => {
+      this.down.delete(e.code);
+    });
+    window.addEventListener('blur', () => { this.down.clear(); this.wheel = 0; });
+    target.addEventListener('wheel', (e) => { if (this.capturing) { e.preventDefault(); this.wheel += Math.sign(e.deltaY); } }, { passive: false });
+    for (const name of ['gamepadconnected', 'gamepaddisconnected']) {
+      window.addEventListener(name, () => this.scanGamepads());
+    }
+    this.scanGamepads();
+  }
+
+  setCapturing(v: boolean) {
+    this.capturing = v;
+    if (!v) { this.wheel = 0; this.mouseDX = 0; this.mouseDY = 0; }
+  }
+
+  scanGamepads() {
+    const pads = navigator.getGamepads?.() ?? [];
+    for (const p of pads) {
+      if (p && p.connected) { this.gamepadConnected = true; this.padName = p.id; return; }
+    }
+    this.gamepadConnected = false;
+  }
+
+  private getPad(): Gamepad | null {
+    const pads = navigator.getGamepads?.() ?? [];
+    for (const p of pads) if (p && p.connected) return p;
+    return null;
+  }
+
+  update() {
+    const pad = this.getPad();
+    if (!pad) { this.gamepadConnected = false; return; }
+    this.gamepadConnected = true; this.padName = pad.id;
+    const btn = (i: number) => !!pad.buttons[i]?.pressed;
+    const prev = this.prevPadButtons;
+    const pressed = (i: number) => btn(i) && !prev[i];
+    if (pressed(9)) { this.edges.add('GamepadPause'); }
+    if (pressed(3)) { this.edges.add('GamepadCamera'); }
+    if (pressed(8)) { this.edges.add('GamepadReset'); }
+    if (pressed(0)) { this.edges.add('GamepadHandbrakeDown'); }
+    if (pressed(0)) { /* handbrake */ }
+    this.prevPadButtons = pad.buttons.map(b => b.pressed);
+    // Menu shortcut: start resumes/pauses via edge even when not capturing.
+  }
+
+  isDown(code: string) { return this.down.has(code); }
+  pressed(code: string) { return this.down.has(code) || this.edges.has(code); }
+  consume(code: string): boolean {
+    if (this.edges.has(code)) { this.edges.delete(code); return true; }
+    return false;
+  }
+  consumeWheel(): number { const w = this.wheel; this.wheel = 0; return w; }
+  endFrame() { this.edges.clear(); this.mouseDX = 0; this.mouseDY = 0; }
+  clearMouse() { this.mouseDX = 0; this.mouseDY = 0; }
+
+  // Raw movement for photo mode
+  photoAxes(): { fwd: number; strafe: number; up: number; fast: boolean } {
+    let fwd = 0, strafe = 0, up = 0;
+    if (this.down.has('KeyW') || this.down.has('ArrowUp')) fwd += 1;
+    if (this.down.has('KeyS') || this.down.has('ArrowDown')) fwd -= 1;
+    if (this.down.has('KeyD') || this.down.has('ArrowRight')) strafe += 1;
+    if (this.down.has('KeyA') || this.down.has('ArrowLeft')) strafe -= 1;
+    if (this.down.has('KeyE') || this.down.has('Space')) up += 1;
+    if (this.down.has('KeyQ') || this.down.has('ControlLeft')) up -= 1;
+    const pad = this.getPad();
+    if (pad) {
+      const ax = pad.axes[0] ?? 0, ay = pad.axes[1] ?? 0;
+      if (Math.abs(ax) > 0.15) strafe += ax;
+      if (Math.abs(ay) > 0.15) fwd -= ay;
+      up += (pad.buttons[7]?.value ?? 0) - (pad.buttons[6]?.value ?? 0);
+    }
+    return { fwd: Math.max(-1, Math.min(1, fwd)), strafe: Math.max(-1, Math.min(1, strafe)), up: Math.max(-1, Math.min(1, up)), fast: this.down.has('ShiftLeft') || this.down.has('ShiftRight') };
+  }
+
+  /** Combined keyboard + gamepad driving input for one simulation tick. */
+  drivingInput(manualGearbox: boolean): VehicleInput {
+    let throttle = (this.down.has('KeyW') || this.down.has('ArrowUp')) ? 1 : 0;
+    let brake = (this.down.has('KeyS') || this.down.has('ArrowDown')) ? 1 : 0;
+    let steer = 0;
+    if (this.down.has('KeyA') || this.down.has('ArrowLeft')) steer -= 1;
+    if (this.down.has('KeyD') || this.down.has('ArrowRight')) steer += 1;
+    let handbrake = this.down.has('Space') ? 1 : 0;
+
+    // Digital steering ramp: a short smoothing so taps and holds feel natural.
+    const pad = this.getPad();
+    if (pad) {
+      const ax = pad.axes[0] ?? 0;
+      const dead = 0.12;
+      if (Math.abs(ax) > dead) {
+        const a = (Math.abs(ax) - dead) / (1 - dead);
+        steer += Math.sign(ax) * Math.pow(a, 1.35) * 1.15;
+      }
+      const rt = pad.buttons[7]?.value ?? 0, lt = pad.buttons[6]?.value ?? 0;
+      throttle = Math.max(throttle, rt);
+      brake = Math.max(brake, lt);
+      if (pad.buttons[0]?.pressed) handbrake = 1;
+      if (pad.buttons[14]?.pressed) steer -= 1;
+      if (pad.buttons[15]?.pressed) steer += 1;
+    }
+    steer = Math.max(-1, Math.min(1, steer));
+    return { throttle, brake, steer, handbrake };
+  }
+
+  // Edge tracking for pad shoulder buttons, consumed once per frame.
+  private shiftPadPrev = [false, false];
+  /** Edge flags for gamepad shift buttons, consume once per rendered frame. */
+  padShiftEdges(): { up: boolean; down: boolean } {
+    const pad = this.getPad();
+    if (!pad) return { up: false, down: false };
+    const upNow = !!pad.buttons[5]?.pressed && !this.shiftPadPrev[0];
+    const downNow = !!pad.buttons[4]?.pressed && !this.shiftPadPrev[1];
+    this.shiftPadPrev = [!!pad.buttons[5]?.pressed, !!pad.buttons[4]?.pressed];
+    return { up: upNow, down: downNow };
+  }
+}
+
+function isFormTarget(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  const tag = t.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || t.isContentEditable;
+}

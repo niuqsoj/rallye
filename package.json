@@ -1,0 +1,28 @@
+{
+  "name": "rallye",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "RALLYE — Tarmac & Dirt. A 3D rally game built directly on WebGPU.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "serve": "node tools/serve.mjs",
+    "serve:auto": "node tools/serve.mjs --auto",
+    "preview": "node tools/serve.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "^5.2.8",
+    "@fontsource/barlow-condensed": "^5.2.8",
+    "@fontsource/ibm-plex-mono": "^5.2.8"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@webgpu/types": "^0.1.69",
+    "playwright-core": "^1.55.0",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.3",
+    "vitest": "^3.2.4"
+  }
+}

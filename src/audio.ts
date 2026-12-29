@@ -1,0 +1,265 @@
+// Fully procedural WebAudio soundtrack: engine, tyres, wind, impacts and a
+// quiet ambient pad. No audio files required.
+
+export interface AudioState {
+  rpm: number;
+  throttle: number;
+  speed: number;
+  gear: number;
+  surface: 'tarmac' | 'gravel' | 'snow';
+  zone: number;
+  slipRear: number;
+  slipFront: number;
+  airborne: boolean;
+  braking: number;
+  shifting: boolean;
+  boost: number;
+  paused: boolean;
+  inRace: boolean;
+}
+
+export class SoundEngine {
+  ctx: AudioContext | null = null;
+  private master!: GainNode;
+  private sfx!: GainNode;
+  private music!: GainNode;
+  private noiseBuffer!: AudioBuffer;
+  private osc1!: OscillatorNode; private osc2!: OscillatorNode; private osc3!: OscillatorNode; private oscSub!: OscillatorNode;
+  private g1!: GainNode; private g2!: GainNode; private g3!: GainNode; private gSub!: GainNode;
+  private engFilter!: BiquadFilterNode; private engGain!: GainNode;
+  private intakeGain!: GainNode; private intakeFilter!: BiquadFilterNode;
+  private surfGain!: GainNode; private surfFilter!: BiquadFilterNode;
+  private windGain!: GainNode; private windFilter!: BiquadFilterNode;
+  private turboOsc!: OscillatorNode; private turboGain!: GainNode;
+  private padOscs: OscillatorNode[] = []; private padGain!: GainNode; private padFilter!: BiquadFilterNode;
+  private musicTimer: number | null = null;
+  private chordIndex = 0;
+  private nextChordAt = 0;
+  ready = false;
+  muted = false;
+  private volMaster = 0.8; private volSfx = 0.85; private volMusic = 0.42;
+  private lastShift = 0;
+
+  init() {
+    if (this.ctx) return;
+    try {
+      const AC = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AC) return;
+      const ctx: AudioContext = new AC();
+      this.ctx = ctx;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.knee.value = 18; comp.ratio.value = 5; comp.attack.value = 0.008; comp.release.value = 0.2;
+      comp.connect(ctx.destination);
+      this.master = ctx.createGain(); this.master.gain.value = this.volMaster; this.master.connect(comp);
+      this.sfx = ctx.createGain(); this.sfx.gain.value = this.volSfx; this.sfx.connect(this.master);
+      this.music = ctx.createGain(); this.music.gain.value = this.volMusic; this.music.connect(this.master);
+
+      // pink-ish noise buffer
+      const len = Math.floor(ctx.sampleRate * 2);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        last = (last + 0.04 * w) / 1.04;
+        data[i] = w * 0.55 + last * 2.2;
+      }
+      this.noiseBuffer = buf;
+
+      // ---- engine ----
+      this.engFilter = ctx.createBiquadFilter(); this.engFilter.type = 'lowpass'; this.engFilter.frequency.value = 700; this.engFilter.Q.value = 1.2;
+      this.engGain = ctx.createGain(); this.engGain.gain.value = 0.0001;
+      this.engFilter.connect(this.engGain); this.engGain.connect(this.sfx);
+      const mkOsc = (type: OscillatorType, g: number) => {
+        const o = ctx.createOscillator(); o.type = type; o.frequency.value = 60;
+        const gn = ctx.createGain(); gn.gain.value = g; o.connect(gn); gn.connect(this.engFilter); o.start(); return { o, gn };
+      };
+      const a = mkOsc('sawtooth', 0.5); this.osc1 = a.o; this.g1 = a.gn;
+      const b = mkOsc('square', 0.22); this.osc2 = b.o; this.g2 = b.gn; this.osc2.detune.value = 7;
+      const c = mkOsc('sawtooth', 0.18); this.osc3 = c.o; this.g3 = c.gn; this.osc3.detune.value = -11;
+      this.oscSub = ctx.createOscillator(); this.oscSub.type = 'sine'; this.oscSub.frequency.value = 35;
+      this.gSub = ctx.createGain(); this.gSub.gain.value = 0.4; this.oscSub.connect(this.gSub); this.gSub.connect(this.engGain); this.oscSub.start();
+
+      // intake / exhaust growl
+      const intake = ctx.createBufferSource(); intake.buffer = buf; intake.loop = true;
+      this.intakeFilter = ctx.createBiquadFilter(); this.intakeFilter.type = 'bandpass'; this.intakeFilter.frequency.value = 240; this.intakeFilter.Q.value = 1.1;
+      this.intakeGain = ctx.createGain(); this.intakeGain.gain.value = 0.0001;
+      intake.connect(this.intakeFilter); this.intakeFilter.connect(this.intakeGain); this.intakeGain.connect(this.sfx); intake.start();
+
+      // ---- tyre / surface noise ----
+      const surf = ctx.createBufferSource(); surf.buffer = buf; surf.loop = true;
+      this.surfFilter = ctx.createBiquadFilter(); this.surfFilter.type = 'bandpass'; this.surfFilter.frequency.value = 1100; this.surfFilter.Q.value = 0.65;
+      this.surfGain = ctx.createGain(); this.surfGain.gain.value = 0.0001;
+      surf.connect(this.surfFilter); this.surfFilter.connect(this.surfGain); this.surfGain.connect(this.sfx); surf.start();
+
+      // ---- wind ----
+      const wind = ctx.createBufferSource(); wind.buffer = buf; wind.loop = true; wind.playbackRate.value = 0.7;
+      this.windFilter = ctx.createBiquadFilter(); this.windFilter.type = 'lowpass'; this.windFilter.frequency.value = 400; this.windFilter.Q.value = 0.4;
+      this.windGain = ctx.createGain(); this.windGain.gain.value = 0.0001;
+      wind.connect(this.windFilter); this.windFilter.connect(this.windGain); this.windGain.connect(this.sfx); wind.start();
+
+      // ---- turbo whistle ----
+      this.turboOsc = ctx.createOscillator(); this.turboOsc.type = 'sine'; this.turboOsc.frequency.value = 2000;
+      this.turboGain = ctx.createGain(); this.turboGain.gain.value = 0.0001;
+      this.turboOsc.connect(this.turboGain); this.turboGain.connect(this.sfx); this.turboOsc.start();
+
+      // ---- ambient music pad ----
+      this.padFilter = ctx.createBiquadFilter(); this.padFilter.type = 'lowpass'; this.padFilter.frequency.value = 900; this.padFilter.Q.value = 0.8;
+      this.padGain = ctx.createGain(); this.padGain.gain.value = 0.16;
+      this.padFilter.connect(this.padGain); this.padGain.connect(this.music);
+      for (let i = 0; i < 4; i++) {
+        const o = ctx.createOscillator(); o.type = i === 0 ? 'sine' : 'triangle'; o.frequency.value = [110, 164.8, 220, 329.6][i];
+        const g = ctx.createGain(); g.gain.value = [0.5, 0.25, 0.2, 0.12][i];
+        if (i === 3) o.detune.value = 6;
+        o.connect(g); g.connect(this.padFilter); o.start();
+        this.padOscs.push(o);
+      }
+      this.nextChordAt = ctx.currentTime + 0.1;
+      this.musicTimer = window.setInterval(() => this.tickMusic(), 500);
+      this.ready = true;
+    } catch (e) {
+      console.warn('[rallye] Audio unavailable:', e);
+    }
+  }
+
+  async resume() {
+    this.init();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      try { await this.ctx.resume(); } catch { /* needs gesture */ }
+    }
+  }
+
+  setVolumes(master: number, sfx: number, music: number) {
+    this.volMaster = master; this.volSfx = sfx; this.volMusic = music;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.setTargetAtTime(this.muted ? 0 : master, t, 0.04);
+    this.sfx.gain.setTargetAtTime(sfx, t, 0.04);
+    this.music.gain.setTargetAtTime(music, t, 0.05);
+  }
+
+  setMuted(m: boolean) {
+    this.muted = m;
+    if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : this.volMaster, this.ctx.currentTime, 0.03);
+  }
+
+  private tickMusic() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    if (t < this.nextChordAt) return;
+    this.nextChordAt = t + 7.5;
+    // Dm9 → Bbmaj7 → Fmaj7 → C(add9), low and unobtrusive.
+    const chords = [
+      [73.42, 110.0, 174.61, 261.63],
+      [58.27, 87.31, 146.83, 220.0],
+      [87.31, 130.81, 164.81, 246.94],
+      [65.41, 98.0, 130.81, 196.0],
+    ];
+    const ch = chords[this.chordIndex % chords.length];
+    this.chordIndex++;
+    for (let i = 0; i < this.padOscs.length; i++) {
+      this.padOscs[i].frequency.setTargetAtTime(ch[i], t, 0.8);
+    }
+    this.padFilter.frequency.setTargetAtTime(750 + (this.chordIndex % 2) * 260, t, 1.2);
+  }
+
+  update(s: AudioState) {
+    if (!this.ctx || !this.ready) return;
+    const t = this.ctx.currentTime;
+    const st = 0.035;
+    const set = (p: AudioParam, v: number, tc = st) => p.setTargetAtTime(Math.max(0.0001, v), t, tc);
+    const rpm = Math.max(700, s.rpm);
+    const firing = Math.max(24, Math.min(320, (rpm / 60) * 2.0));
+    const speedN = Math.min(1.4, s.speed / 40);
+    const load = Math.max(0, Math.min(1, s.throttle));
+
+    // engine oscillators
+    set(this.osc1.frequency, firing, 0.025);
+    set(this.osc2.frequency, firing * 2.005, 0.025);
+    set(this.osc3.frequency, firing * 0.5, 0.03);
+    set(this.oscSub.frequency, firing * 0.5, 0.03);
+    set(this.engFilter.frequency, 380 + load * 1900 + rpm * 0.34, 0.04);
+    const idle = rpm < 1150 ? 1 : 0;
+    const engVol = s.airborne ? (0.035 + load * 0.09) : (0.055 + load * 0.105 + rpm / 7400 * 0.045);
+    set(this.engGain.gain, s.paused ? 0.02 : engVol * (idle ? 0.75 : 1), 0.05);
+    // square layer carries the upper harmonics; reduce it with load for a warmer tone
+    set(this.g2.gain, 0.22 - load * 0.1 + Math.min(0.12, rpm / 20000), 0.06);
+    // exhaust/intake pulse noise
+    set(this.intakeFilter.frequency, Math.min(1800, 130 + firing * 5.2), 0.04);
+    set(this.intakeGain.gain, s.paused ? 0.005 : 0.02 + load * 0.085 + (rpm > 3000 ? 0.018 : 0), 0.05);
+
+    // tyres / surface
+    const rough = s.surface === 'tarmac' ? 0.8 : s.surface === 'gravel' ? 0.65 : 0.45;
+    const offroad = s.zone > 0 ? 1.45 : 1.0;
+    const slip = Math.min(2.2, Math.max(s.slipRear, s.slipFront * 0.85));
+    const surfaceBaseHz = s.surface === 'tarmac' ? 1550 + speedN * 650 : s.surface === 'gravel' ? 620 + speedN * 280 : 340 + speedN * 140;
+    set(this.surfFilter.frequency, surfaceBaseHz + (offroad > 1 ? 350 : 0), 0.08);
+    set(this.surfFilter.Q, offroad > 1 ? 0.45 : 0.8, 0.1);
+    if (!s.airborne) {
+      const surfVol = Math.min(0.24, (speedN * 0.045 + (Math.min(1.6, s.speed / 18) * 0.035)) * rough * offroad + Math.min(0.22, Math.max(0, slip - 0.4) * 0.09) * (offroad > 1 ? 1.5 : 1));
+      set(this.surfGain.gain, s.paused ? 0.002 : surfVol, 0.06);
+    } else set(this.surfGain.gain, 0.0001, 0.08);
+
+    // wind
+    set(this.windFilter.frequency, 260 + speedN * 900, 0.1);
+    set(this.windGain.gain, s.paused ? 0.004 : Math.pow(Math.min(1, speedN), 2.0) * 0.12, 0.08);
+
+    // turbo
+    set(this.turboOsc.frequency, 1500 + s.boost * 2500 + rpm * 0.12, 0.05);
+    set(this.turboGain.gain, s.paused ? 0.0001 : s.boost * load * 0.016, 0.06);
+
+    if (!s.inRace) {
+      set(this.engGain.gain, 0.0001, 0.2); set(this.intakeGain.gain, 0.0001, 0.2); set(this.surfGain.gain, 0.0001, 0.2);
+      set(this.windGain.gain, 0.0001, 0.2); set(this.turboGain.gain, 0.0001, 0.2);
+      set(this.music.gain, this.volMusic, 0.4);
+      set(this.sfx.gain, this.volSfx, 0.08);
+      return;
+    }
+    // music ducking while driving
+    set(this.music.gain, this.volMusic * (s.inRace ? 0.55 : 1.0), 0.4);
+    if (s.paused) set(this.sfx.gain, this.volSfx * 0.18, 0.12);
+    else set(this.sfx.gain, this.volSfx, 0.08);
+    this.lastShift = t;
+  }
+
+  private burst(freq: number, q: number, dur: number, gain: number, sweepTo?: number) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const src = ctx.createBufferSource(); src.buffer = this.noiseBuffer; src.loop = true;
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+    if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
+    const g = ctx.createGain(); g.gain.value = 0.0001;
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(this.sfx);
+    src.start(t); src.stop(t + dur + 0.05);
+  }
+
+  private tone(freq: number, dur: number, gain = 0.18, type: OscillatorType = 'sine', delay = 0, freqEnd?: number) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx, t = ctx.currentTime + delay;
+    const o = ctx.createOscillator(); o.type = type; o.frequency.value = freq;
+    if (freqEnd) o.frequency.exponentialRampToValueAtTime(freqEnd, t + dur);
+    const g = ctx.createGain(); g.gain.value = 0.0001;
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain * this.volSfx), t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(this.sfx);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+
+  shift(dir = 1) { this.burst(dir > 0 ? 1600 : 700, 1.2, 0.16, 0.11, dir > 0 ? 900 : 1500); this.tone(130, 0.07, 0.12, 'triangle', 0, 70); }
+  boostOff() { this.burst(2400, 1.6, 0.34, 0.07, 5200); }
+  impact(strength: number) {
+    const s = Math.min(1, strength);
+    this.tone(72, 0.26, 0.32 * s, 'sine', 0, 38);
+    this.burst(240, 0.7, 0.22, 0.28 * s, 90);
+  }
+  landing(strength: number) {
+    const s = Math.min(1, strength * 0.5);
+    this.tone(88, 0.16, 0.22 * s, 'sine', 0, 45);
+    this.burst(420, 0.5, 0.14, 0.2 * s);
+  }
+  beep(freq = 660, dur = 0.14, gain = 0.14) { this.tone(freq, dur, gain, 'square'); this.tone(freq * 2, dur * 0.8, gain * 0.35, 'sine'); }
+  finishChime() { this.tone(660, 0.45, 0.16, 'triangle'); this.tone(880, 0.55, 0.16, 'triangle', 0.13); this.tone(1320, 0.75, 0.12, 'triangle', 0.26); }
+  click() { this.tone(1200, 0.035, 0.05, 'sine'); }
+}

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e0c" />
+  <meta name="description" content="RALLYE — a 3D rally game built directly on WebGPU." />
+  <title>RALLYE — Tarmac &amp; Dirt</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e0c'/%3E%3Cpath d='M14 46V18h17c9 0 14 4 14 11 0 5-2.8 8.4-7.4 9.8L46 46h-9.6l-6.8-6.6H22V46h-8zm8-13h8.2c3.8 0 6.2-1.3 6.2-4.2 0-2.8-2.4-4-6.2-4H22v8.2z' fill='%23f4efe3'/%3E%3Crect x='48' y='42' width='8' height='8' fill='%23ff5a1f'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <canvas id="gpu" aria-label="Rally game 3D view"></canvas>
+  <div id="app">
+    <div class="boot-screen">
+      <div class="boot-mark">R</div>
+      <div class="boot-word">RALLYE<span>.</span></div>
+      <div class="boot-sub">Starting WebGPU engine…</div>
+    </div>
+  </div>
+  <noscript>RALLYE needs JavaScript and WebGPU.</noscript>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

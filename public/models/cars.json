@@ -1,0 +1,385 @@
+{
+  "generatedBy": "assets_src/blender/inspect_glb.py (measured from the exported GLBs)",
+  "convention": {
+    "units": "metres",
+    "up": "+Y",
+    "front": "+Z",
+    "left": "+X (wheel_FL / wheel_RL have positive X, wheel_FR / wheel_RR negative X)",
+    "origin": "ground-plane centre midway between the axles (y=0 at bottom of tyres, x=0 centreline, z=0 between axles)",
+    "wheelSpinAxis": "X (each wheel node has identity rotation and its origin at the wheel centre)"
+  },
+  "cars": {
+    "aigle_r4": {
+      "name": "Aigle R4",
+      "class": "modern AWD turbo rally hatchback",
+      "file": "aigle_r4.glb",
+      "bytes": 1336268,
+      "triangles": 48844,
+      "bbox": {
+        "min": [
+          -0.93,
+          0.0,
+          -2.04
+        ],
+        "max": [
+          0.93,
+          1.4194,
+          2.04
+        ],
+        "size": [
+          1.86,
+          1.4194,
+          4.08
+        ]
+      },
+      "dimensions": {
+        "length": 4.08,
+        "width": 1.86,
+        "height": 1.4194
+      },
+      "wheelbase": 2.52,
+      "track": 1.6,
+      "trackFront": 1.6,
+      "trackRear": 1.6,
+      "wheelRadius": 0.335,
+      "wheelWidth": 0.26,
+      "wheelCenters": {
+        "FL": [
+          0.8,
+          0.335,
+          1.26
+        ],
+        "FR": [
+          -0.8,
+          0.335,
+          1.26
+        ],
+        "RL": [
+          0.8,
+          0.335,
+          -1.26
+        ],
+        "RR": [
+          -0.8,
+          0.335,
+          -1.26
+        ]
+      },
+      "wheelTriangles": {
+        "wheel_FL": 4808,
+        "wheel_FR": 4808,
+        "wheel_RL": 4808,
+        "wheel_RR": 4808
+      },
+      "steeringWheelCenter": [
+        0.36,
+        0.9,
+        0.235
+      ],
+      "nodes": [
+        "body",
+        "glass",
+        "trim",
+        "interior",
+        "steering_wheel",
+        "lamp_front",
+        "lamp_rear",
+        "plate_front",
+        "plate_rear",
+        "wheel_FL",
+        "wheel_FR",
+        "wheel_RL",
+        "wheel_RR"
+      ],
+      "nodeTriangles": {
+        "body": 11112,
+        "glass": 392,
+        "trim": 6300,
+        "interior": 8644,
+        "steering_wheel": 772,
+        "lamp_front": 272,
+        "lamp_rear": 184,
+        "plate_front": 968,
+        "plate_rear": 968,
+        "wheel_FL": 4808,
+        "wheel_FR": 4808,
+        "wheel_RL": 4808,
+        "wheel_RR": 4808
+      },
+      "materials": [
+        "paint_primary",
+        "paint_secondary",
+        "paint_accent",
+        "trim",
+        "decal_white",
+        "decal_dark",
+        "interior",
+        "glass",
+        "chrome",
+        "lamp_front",
+        "lamp_rear",
+        "rubber",
+        "rim"
+      ],
+      "colors": {
+        "primaryColor": "#1b4fa3",
+        "secondaryColor": "#eef0ee",
+        "accentColor": "#d4211d"
+      },
+      "rimStyle": "5-spoke white",
+      "racingNumber": "24",
+      "checks": {
+        "passed": true,
+        "problems": []
+      }
+    },
+    "nord_73": {
+      "name": "Nord 73",
+      "class": "classic 1970s RWD rally coupe",
+      "file": "nord_73.glb",
+      "bytes": 1449928,
+      "triangles": 52532,
+      "bbox": {
+        "min": [
+          -0.88,
+          0.0,
+          -2.1
+        ],
+        "max": [
+          0.88,
+          1.3424,
+          2.0996
+        ],
+        "size": [
+          1.76,
+          1.3424,
+          4.1996
+        ]
+      },
+      "dimensions": {
+        "length": 4.1996,
+        "width": 1.76,
+        "height": 1.3424
+      },
+      "wheelbase": 2.48,
+      "track": 1.52,
+      "trackFront": 1.52,
+      "trackRear": 1.52,
+      "wheelRadius": 0.32,
+      "wheelWidth": 0.2184,
+      "wheelCenters": {
+        "FL": [
+          0.76,
+          0.32,
+          1.24
+        ],
+        "FR": [
+          -0.76,
+          0.32,
+          1.24
+        ],
+        "RL": [
+          0.76,
+          0.32,
+          -1.24
+        ],
+        "RR": [
+          -0.76,
+          0.32,
+          -1.24
+        ]
+      },
+      "wheelTriangles": {
+        "wheel_FL": 4796,
+        "wheel_FR": 4796,
+        "wheel_RL": 4796,
+        "wheel_RR": 4796
+      },
+      "steeringWheelCenter": [
+        0.36,
+        0.885,
+        0.02
+      ],
+      "nodes": [
+        "body",
+        "glass",
+        "trim",
+        "interior",
+        "steering_wheel",
+        "lamp_front",
+        "lamp_rear",
+        "plate_front",
+        "plate_rear",
+        "wheel_FL",
+        "wheel_FR",
+        "wheel_RL",
+        "wheel_RR"
+      ],
+      "nodeTriangles": {
+        "body": 10976,
+        "glass": 336,
+        "trim": 9492,
+        "interior": 8364,
+        "steering_wheel": 772,
+        "lamp_front": 384,
+        "lamp_rear": 384,
+        "plate_front": 1320,
+        "plate_rear": 1320,
+        "wheel_FL": 4796,
+        "wheel_FR": 4796,
+        "wheel_RL": 4796,
+        "wheel_RR": 4796
+      },
+      "materials": [
+        "paint_primary",
+        "paint_secondary",
+        "paint_accent",
+        "trim",
+        "decal_white",
+        "decal_dark",
+        "interior",
+        "glass",
+        "chrome",
+        "lamp_front",
+        "lamp_rear",
+        "rubber",
+        "rim"
+      ],
+      "colors": {
+        "primaryColor": "#efe6d2",
+        "secondaryColor": "#1c5b3a",
+        "accentColor": "#c9281f"
+      },
+      "rimStyle": "minilite-style 8-spoke silver",
+      "racingNumber": "73",
+      "checks": {
+        "passed": true,
+        "problems": []
+      }
+    },
+    "vif_s2": {
+      "name": "Vif S2",
+      "class": "compact 1990s-style FWD rally hot hatch",
+      "file": "vif_s2.glb",
+      "bytes": 1381412,
+      "triangles": 50468,
+      "bbox": {
+        "min": [
+          -0.8894,
+          0.0,
+          -1.99
+        ],
+        "max": [
+          0.8894,
+          1.3809,
+          1.99
+        ],
+        "size": [
+          1.7788,
+          1.3809,
+          3.98
+        ]
+      },
+      "dimensions": {
+        "length": 3.98,
+        "width": 1.7788,
+        "height": 1.3809
+      },
+      "wheelbase": 2.5,
+      "track": 1.54,
+      "trackFront": 1.54,
+      "trackRear": 1.54,
+      "wheelRadius": 0.315,
+      "wheelWidth": 0.2236,
+      "wheelCenters": {
+        "FL": [
+          0.77,
+          0.315,
+          1.25
+        ],
+        "FR": [
+          -0.77,
+          0.315,
+          1.25
+        ],
+        "RL": [
+          0.77,
+          0.315,
+          -1.25
+        ],
+        "RR": [
+          -0.77,
+          0.315,
+          -1.25
+        ]
+      },
+      "wheelTriangles": {
+        "wheel_FL": 5676,
+        "wheel_FR": 5676,
+        "wheel_RL": 5676,
+        "wheel_RR": 5676
+      },
+      "steeringWheelCenter": [
+        0.36,
+        0.892,
+        0.205
+      ],
+      "nodes": [
+        "body",
+        "glass",
+        "trim",
+        "interior",
+        "steering_wheel",
+        "lamp_front",
+        "lamp_rear",
+        "plate_front",
+        "plate_rear",
+        "wheel_FL",
+        "wheel_FR",
+        "wheel_RL",
+        "wheel_RR"
+      ],
+      "nodeTriangles": {
+        "body": 11156,
+        "glass": 364,
+        "trim": 5556,
+        "interior": 8452,
+        "steering_wheel": 772,
+        "lamp_front": 280,
+        "lamp_rear": 136,
+        "plate_front": 524,
+        "plate_rear": 524,
+        "wheel_FL": 5676,
+        "wheel_FR": 5676,
+        "wheel_RL": 5676,
+        "wheel_RR": 5676
+      },
+      "materials": [
+        "paint_primary",
+        "paint_secondary",
+        "paint_accent",
+        "trim",
+        "decal_white",
+        "decal_dark",
+        "interior",
+        "glass",
+        "chrome",
+        "lamp_front",
+        "lamp_rear",
+        "rubber",
+        "rim"
+      ],
+      "colors": {
+        "primaryColor": "#d8341f",
+        "secondaryColor": "#f0f0ee",
+        "accentColor": "#3a3d42"
+      },
+      "rimStyle": "white 12-spoke",
+      "racingNumber": "12",
+      "checks": {
+        "passed": true,
+        "problems": []
+      }
+    }
+  }
+}

@@ -1,0 +1,715 @@
+import { t, getLang } from './i18n';
+import { CARS, CAR_ORDER, STAGES, STAGE_ORDER, QUALITY, formatTime, formatDelta, DIFFICULTY_MEDAL, type CarId, type StageId, type QualityId, type DifficultyId, type ModeId } from './config';
+import type { Game, ResultsData } from './game';
+
+const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
+const colorCss = (c: [number, number, number]) => `rgb(${Math.round(Math.pow(Math.max(0, c[0]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[1]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[2]), 1 / 2.2) * 255)})`;
+const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+
+const ICONS = {
+  fullscreen: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>`,
+  exitFs: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>`,
+  sound: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>`,
+  muted: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg>`,
+  arrow: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h15M13 6l6 6-6 6"/></svg>`,
+  gear: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg>`,
+  trophy: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3M12 14v4M8 21h8M9 18h6"/></svg>`,
+  flag: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 21V4M5 5h13l-2.5 3.5L18 12H5"/></svg>`,
+  camera: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8h3l1.5-2h7L17 8h3v11H4V8z"/><circle cx="12" cy="13" r="3.5"/></svg>`,
+};
+
+export class GameUI {
+  game: Game;
+  private root: HTMLElement;
+  private hudCache: Record<string, HTMLElement> = {};
+  private lastHud: Record<string, string> = {};
+  private toastTimer = 0;
+  private settingsScroll = 0;
+
+  constructor(game: Game) {
+    this.game = game;
+    this.root = $('#app');
+    this.buildShell();
+    this.root.addEventListener('click', (e) => this.onClick(e));
+    this.root.addEventListener('change', (e) => this.onForm(e));
+    this.root.addEventListener('input', (e) => this.onForm(e, true));
+    this.hudCache = {
+      hud: $('#hud'), time: $('#hud-time'), delta: $('#hud-delta'), pct: $('#hud-pct'), fill: $('#hud-fill'), dot: $('#hud-dot'),
+      splitLabel: $('#hud-split-label'), lights: $('#hud-lights'), countdown: $('#hud-countdown'), cdText: $('#hud-cd-text'),
+      finish: $('#hud-finish'), noteNum: $('#hud-note-num'), noteDir: $('#hud-note-dir'), noteMod: $('#hud-note-mod'), noteDist: $('#hud-note-dist'),
+      noteNext: $('#hud-note-next'), noteLabel: $('#hud-note-label'), speed: $('#hud-speed'), gear: $('#hud-gear'), rpm: $('#hud-rpm-fill'),
+      mode: $('#hud-mode-chip'), stageName: $('#hud-stage-name'), stageMeta: $('#hud-stage-meta'), stageNum: $('#hud-stage-num'), drive: $('#hud-drive'),
+      hint: $('#hud-hint'), toasts: $('#toast'),
+    };
+  }
+
+  private buildShell() {
+    this.root.innerHTML = `
+      <div id="screen-title" class="screen title-screen"></div>
+      <div id="screen-garage" class="screen garage-screen"></div>
+      <div id="screen-loading" class="screen loading-screen"></div>
+      <div id="screen-results" class="screen results-screen"></div>
+      <div id="hud" class="hud hidden">
+        <div class="hud-top">
+          <div class="hud-time panel-glass">
+            <div class="hud-stage"><span class="hud-stagenum" id="hud-stage-num">01</span><div><b id="hud-stage-name">Col de l'Aigle</b><small id="hud-stage-meta">Tarmac</small></div></div>
+            <div class="timer-row"><span class="timer-main" id="hud-time">00:00.00</span><span class="timer-delta" id="hud-delta"></span></div>
+          </div>
+          <div class="hud-progress panel-glass">
+            <div class="prog-head"><span id="hud-prog-name">Col de l'Aigle</span><span id="hud-pct">0%</span></div>
+            <div class="prog-bar"><div class="prog-fill" id="hud-fill"></div><div class="prog-dot" id="hud-dot"></div><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div>
+            <div class="prog-meta"><span id="hud-split-label"></span><span id="hud-lights"></span></div>
+          </div>
+        </div>
+        <div class="hud-center">
+          <div class="countdown" id="hud-countdown"><div class="cd-lights"><i></i><i></i><i></i></div><b id="hud-cd-text"></b></div>
+          <div class="finish-banner" id="hud-finish"><small id="hud-finish-small">FINISH</small><b id="hud-finish-big">ARRIVÉE</b></div>
+        </div>
+        <div class="hud-bottom">
+          <div class="pacenote panel-glass">
+            <div class="note-label"><span id="hud-note-label">CO-DRIVER</span><i id="hud-mode-chip">AUTO</i></div>
+            <div class="note-main"><span class="note-num" id="hud-note-num">4</span><div class="note-dirwrap"><b id="hud-note-dir">RIGHT</b><small id="hud-note-mod"></small></div><span class="note-dist" id="hud-note-dist">120 m</span></div>
+            <div class="note-next" id="hud-note-next"></div>
+          </div>
+          <div class="speedo panel-glass">
+            <div class="rpm-bar"><div class="rpm-fill" id="hud-rpm-fill"></div></div>
+            <div class="speed-row"><div class="speed-val"><b id="hud-speed">0</b><span>km/h</span></div><div class="gear-box"><small id="hud-gear-label">GEAR</small><b id="hud-gear">1</b></div></div>
+            <div class="speedo-foot"><span id="hud-drive">AWD</span><span id="hud-hint">C · camera</span></div>
+          </div>
+        </div>
+      </div>
+      <div id="pause" class="overlay hidden"></div>
+      <div id="photo-ui" class="photo-ui hidden"></div>
+      <div id="settings-modal" class="modal hidden"></div>
+      <div id="toast" class="toast"></div>
+      <div id="screen-error" class="screen error-screen hidden"></div>
+    `;
+  }
+
+  private topbarHTML(opts: { mode?: string; subtitle?: string; showBack?: boolean } = {}) {
+    const g = this.game;
+    const fsLabel = t(g.fullscreen ? 'settings.fullscreen.exit' : 'settings.fullscreen.enter');
+    return `
+      <header class="topbar">
+        <div class="brand ${opts.showBack ? 'clickable' : ''}" ${opts.showBack ? 'data-action="go-title"' : ''}>
+          <span class="brand-mark">R</span>
+          <div class="brand-text"><b>RALLYE</b><i>${esc(t('brand.tagline'))}</i></div>
+          ${opts.mode ? `<span class="top-mode">/ ${esc(opts.mode)}</span>` : ''}
+        </div>
+        <div class="top-actions">
+          <span class="season-chip">${esc(t('brand.season'))}</span>
+          <button class="pill" data-action="cycle-lang" aria-label="${t('settings.language')}: ${getLang() === 'fr' ? 'Français' : 'English'}">${getLang().toUpperCase()}</button>
+          <button class="icon-btn" data-action="toggle-mute" aria-label="${g.muted ? t('common.unmute') : t('common.mute')}" title="${g.muted ? t('common.unmute') : t('common.mute')}">${g.muted ? ICONS.muted : ICONS.sound}</button>
+          <button class="pill fs-pill" data-action="toggle-fullscreen" aria-label="${esc(fsLabel)}" title="${esc(fsLabel)}">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button>
+        </div>
+      </header>`;
+  }
+
+  render() {
+    const g = this.game;
+    const title = $('#screen-title'), garage = $('#screen-garage'), loading = $('#screen-loading');
+    const results = $('#screen-results'), error = $('#screen-error'), pause = $('#pause'), photo = $('#photo-ui');
+    const hud = $('#hud');
+    for (const el of [title, garage, loading, results, error]) el.classList.add('hidden');
+    const inRace = g.screen === 'race';
+    hud.classList.toggle('hidden', !(inRace && !g.photo.active));
+    pause.classList.toggle('hidden', !(inRace && g.paused && !g.settingsOpen && !g.photo.active));
+    if (inRace && g.paused && !g.photo.active) this.renderPause();
+    else if (!g.paused) pause.innerHTML = '';
+    photo.classList.toggle('hidden', !g.photo.active);
+    if (g.photo.active) this.renderPhotoUI();
+    if (g.screen === 'title') { title.classList.remove('hidden'); this.renderTitle(); }
+    else if (g.screen === 'garage') { garage.classList.remove('hidden'); this.renderGarage(); }
+    else if (g.screen === 'loading') { loading.classList.remove('hidden'); this.renderLoading(); }
+    else if (g.screen === 'results' && g.results) { results.classList.remove('hidden'); this.renderResults(g.results); }
+    else if (g.screen === 'error') { error.classList.remove('hidden'); this.renderError(g.errorMessage); }
+    this.renderSettings();
+    if (inRace && !g.photo.active) this.renderHudStructure();
+  }
+
+  // ------------------------------------------------------------------ title
+  private renderTitle() {
+    const g = this.game;
+    const el = $('#screen-title');
+    const champ = g.championship;
+    const records = g.records.best;
+    const stageRecs = STAGE_ORDER.map(id => {
+      // show best across cars for this stage
+      let best: { time: number; car: CarId } | null = null;
+      for (const car of CAR_ORDER) {
+        const r = records[`${id}|${car}`];
+        if (r && (!best || r.time < best.time)) best = { time: r.time, car };
+      }
+      return { id, best };
+    });
+    const champBest = g.champBest;
+    const bestLines = Object.entries(champBest).filter(([, v]) => v).map(([d, v]) => `${t('diff.' + d)} ${formatTime(v!.total)}`);
+    el.innerHTML = `
+      <div class="screen-veil title-veil"></div>
+      ${this.topbarHTML()}
+      <main class="title-main">
+        <section class="hero">
+          <div class="kicker"><span class="kicker-line"></span>${esc(t('title.kicker'))}</div>
+          <h1 class="wordmark">RALLYE<span>.</span></h1>
+          <h2 class="headline">${esc(t('title.headline1'))}<br><em>${esc(t('title.headline2'))}</em></h2>
+          <p class="hero-sub">${esc(t('title.sub'))}</p>
+          <div class="hero-badges">
+            <div><b>03</b><span>${esc(t('title.statStages'))}</span></div>
+            <div><b>03</b><span>${esc(t('title.statCars'))}</span></div>
+            <div><b>WebGPU</b><span>${esc(t('title.statEngine'))}</span></div>
+          </div>
+        </section>
+        <section class="title-menu">
+          ${champ ? `
+          <button class="menu-card resume" data-action="resume-championship">
+            <span class="menu-icon">${ICONS.flag}</span>
+            <div class="menu-copy"><b>${esc(t('title.championshipResume'))}</b><small>${esc(t('title.championshipResumeDesc', { n: champ.stageIndex + 1, stage: t(STAGES[STAGE_ORDER[champ.stageIndex]].nameKey) }))}</small></div>
+            <span class="menu-arrow">${ICONS.arrow}</span>
+          </button>` : ''}
+          <button class="menu-card primary" data-action="open-garage" data-mode="championship">
+            <span class="menu-index">01</span>
+            <div class="menu-copy"><b>${esc(t('title.championship'))}</b><small>${esc(t('title.championshipDesc'))}</small></div>
+            <span class="menu-arrow">${ICONS.arrow}</span>
+          </button>
+          <button class="menu-card" data-action="open-garage" data-mode="timeattack">
+            <span class="menu-index">02</span>
+            <div class="menu-copy"><b>${esc(t('title.timeattack'))}</b><small>${esc(t('title.timeattackDesc'))}</small></div>
+            <span class="menu-arrow">${ICONS.arrow}</span>
+          </button>
+          <button class="menu-card slim" data-action="settings">
+            <span class="menu-icon">${ICONS.gear}</span>
+            <div class="menu-copy"><b>${esc(t('title.settings'))}</b><small>${esc(t('settings.display'))} · ${esc(t('settings.audio'))} · ${esc(t('settings.gameplay'))}</small></div>
+            <span class="menu-arrow">${ICONS.arrow}</span>
+          </button>
+        </section>
+      </main>
+      <footer class="title-footer">
+        <div class="records-strip panel-glass">
+          <div class="rec-title"><span>${ICONS.trophy}</span>${esc(t('title.stageRecords'))}</div>
+          ${stageRecs.map(s => `<div class="rec-item"><small>0${STAGES[s.id].number} · ${esc(t(STAGES[s.id].nameKey))}</small><b>${s.best ? formatTime(s.best.time) : '—'}</b><i>${s.best ? esc(t(CARS[s.best.car].nameKey)) : esc(t('title.noRecord'))}</i></div>`).join('')}
+          <div class="rec-item champ"><small>${esc(t('title.bestTotal'))}</small><b>${Object.keys(champBest).length ? formatTime(Math.min(...Object.values(champBest).filter(Boolean).map(v => v!.total))) : '—'}</b><i>${bestLines.length ? esc(bestLines.join(' · ')) : esc(t('title.noRecord'))}</i></div>
+        </div>
+        <div class="footer-hint">${esc(t('title.footer'))}</div>
+      </footer>`;
+  }
+
+  // ------------------------------------------------------------------ garage
+  private renderGarage() {
+    const g = this.game;
+    const el = $('#screen-garage');
+    const sel = g.selection;
+    const car = CARS[sel.car];
+    const livery = car.liveries[sel.livery] ?? car.liveries[0];
+    const modeTitle = t(g.mode === 'championship' ? 'garage.entry.championship' : 'garage.entry.timeattack');
+    const stage = STAGES[sel.stage];
+
+    const statBar = (label: string, v: number, key: string) => `<div class="stat"><div class="stat-head"><span>${esc(t(key))}</span><i>${Math.round(v * 100)}</i></div><div class="bar"><div style="width:${Math.round(v * 100)}%"></div></div></div>`;
+    const carTabs = CAR_ORDER.map(id => {
+      const c = CARS[id];
+      const active = id === sel.car;
+      return `<button class="car-tab ${active ? 'active' : ''}" data-action="select-car" data-id="${id}">
+        <span class="car-tab-idx">0${CAR_ORDER.indexOf(id) + 1}</span>
+        <span class="car-tab-body"><b>${esc(t(c.nameKey))}</b><small>${esc(t(c.classKey))}</small></span>
+        <i class="drive-badge">${esc(t('garage.drive.' + c.drive))}</i>
+      </button>`;
+    }).join('');
+    const liverySwatches = car.liveries.map((lv, i) => `<button class="swatch ${i === sel.livery ? 'active' : ''}" data-action="select-livery" data-i="${i}" title="${esc(t('livery.' + lv.id))}" aria-label="${esc(t('livery.' + lv.id))}">
+        <span class="sw-p" style="background:${colorCss(lv.primary)}"></span><span class="sw-s" style="background:${colorCss(lv.secondary)}"></span><span class="sw-r" style="background:${colorCss(lv.rim)}"></span>
+      </button>`).join('');
+    const liveryName = t('livery.' + livery.id);
+
+    const stageCards = g.mode === 'timeattack'
+      ? STAGE_ORDER.map(id => {
+        const s = STAGES[id];
+        const active = id === sel.stage;
+        return `<button class="stage-card ${active ? 'active' : ''}" data-action="select-stage" data-id="${id}">
+          <span class="stage-num">0${s.number}</span>
+          <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
+          <span class="surface-dot surface-${s.surface}"></span>
+        </button>`;
+      }).join('')
+      : STAGE_ORDER.map((id, i) => {
+        const s = STAGES[id];
+        return `<div class="stage-card locked ${i === 0 ? 'first' : ''}">
+          <span class="stage-num">0${i + 1}</span>
+          <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
+          <span class="surface-dot surface-${s.surface}"></span>
+        </div>`;
+      }).join('');
+
+    const rec = g.records.best[`${sel.stage}|${sel.car}`];
+    const bestTxt = rec ? formatTime(rec.time) : '—';
+    const gold = formatTime(stage.benchmarks.gold), silver = formatTime(stage.benchmarks.silver), bronze = formatTime(stage.benchmarks.bronze);
+    const diff = sel.difficulty;
+    const clubT = STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks.bronze, 0);
+    const natT = STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks.silver, 0);
+    const eliteT = STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks.gold, 0);
+    const diffButtons = (['club', 'national', 'elite'] as DifficultyId[]).map(d => `<button class="seg ${d === diff ? 'active' : ''}" data-setting="difficulty" data-value="${d}">${esc(t('diff.' + d))}</button>`).join('');
+    const goLabel = t(g.mode === 'championship' ? 'garage.go.championship' : 'garage.go.timeattack');
+
+    el.innerHTML = `
+      <div class="screen-veil garage-veil"></div>
+      ${this.topbarHTML({ mode: modeTitle, showBack: true })}
+      <main class="garage-grid">
+        <section class="panel garage-left">
+          <div class="panel-kicker">${esc(t('garage.car'))}</div>
+          <div class="car-tabs">${carTabs}</div>
+          <div class="car-headline">
+            <div><h2>${esc(t(car.nameKey))}</h2><span class="car-class">${esc(t(car.classKey))}</span></div>
+            <span class="drive-badge big">${esc(t('garage.drive.' + car.drive))}</span>
+          </div>
+          <p class="car-desc">${esc(t(car.descKey))}</p>
+          <div class="spec-row">
+            <div><small>${esc(t('garage.stat.power'))}</small><b>${car.power} <i>${esc(t('garage.unit.hp'))}</i></b></div>
+            <div><small>${esc(t('garage.stat.weight'))}</small><b>${car.weight} <i>${esc(t('garage.unit.kg'))}</i></b></div>
+          </div>
+          <div class="stats">${statBar('speed', car.stats.speed, 'garage.stat.speed')}${statBar('accel', car.stats.accel, 'garage.stat.accel')}${statBar('grip', car.stats.grip, 'garage.stat.grip')}${statBar('drift', car.stats.drift, 'garage.stat.drift')}</div>
+          <div class="livery-block">
+            <div class="livery-head"><span>${esc(t('garage.livery'))}</span><b>${esc(liveryName)}</b></div>
+            <div class="swatches">${liverySwatches}</div>
+          </div>
+        </section>
+
+        <section class="garage-center">
+          <div class="center-tag"><span class="live-dot"></span>RALLYE · ${esc(t(car.nameKey)).toUpperCase()}</div>
+          <p class="garage-tip">${esc(t('garage.tip'))}</p>
+        </section>
+
+        <section class="panel garage-right">
+          <div class="panel-kicker">${esc(t('garage.stage'))}</div>
+          ${g.mode === 'championship' ? `<div class="sub-kicker">${esc(t('garage.championshipStages'))}</div>` : ''}
+          <div class="stage-list">${stageCards}</div>
+          ${g.mode === 'championship' ? `
+            <div class="champ-note">${esc(t('garage.championshipNote'))}</div>
+            <div class="diff-block">
+              <div class="field-label">${esc(t('garage.difficulty'))}</div>
+              <div class="segmented">${diffButtons}</div>
+              <div class="field-note">${esc(t('garage.difficultyNote', { club: formatTime(clubT), national: formatTime(natT), elite: formatTime(eliteT) }))}</div>
+            </div>
+          ` : `
+            <div class="stage-detail">
+              <div class="stage-detail-head"><b>${esc(t(stage.nameKey))}</b><span>${esc(t('stage.' + stage.id + '.short'))}</span></div>
+              <p>${esc(t(stage.descKey))}</p>
+              <div class="targets-mini">
+                <div><small>${esc(t('garage.gold'))}</small><b class="gold">${gold}</b></div>
+                <div><small>${esc(t('garage.silver'))}</small><b class="silver">${silver}</b></div>
+                <div><small>${esc(t('garage.bronze'))}</small><b class="bronze">${bronze}</b></div>
+              </div>
+            </div>
+            <div class="ghost-row">
+              <div><b>${esc(t('garage.ghost'))}</b><small>${esc(t('garage.ghostNote'))}</small></div>
+              <button class="switch ${g.settings.ghost ? 'on' : ''}" data-action="toggle-ghost" role="switch" aria-checked="${g.settings.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button>
+            </div>
+          `}
+          <div class="best-row"><span>${esc(t('garage.stageBest'))}</span><b>${bestTxt}</b></div>
+          <button class="cta" data-action="start-selected"><span>${esc(goLabel)}</span>${ICONS.arrow}</button>
+        </section>
+      </main>`;
+  }
+
+  // ------------------------------------------------------------------ loading
+  private renderLoading() {
+    const g = this.game;
+    const el = $('#screen-loading');
+    const id = g.loadingStage;
+    const s = STAGES[id];
+    const tipKey = `loading.tip${(Math.floor(Math.random() * 4) + 1)}`;
+    const ctrls: [string, string][] = [
+      ['loading.ctrl.throttle', 'W / ↑'], ['loading.ctrl.brake', 'S / ↓'], ['loading.ctrl.steer', 'Q D / A D / ← →'],
+      ['loading.ctrl.handbrake', 'Space'], ['loading.ctrl.shift', 'Q / E · Shift / Ctrl'], ['loading.ctrl.reset', 'R'], ['loading.ctrl.camera', 'C'], ['loading.ctrl.pause', 'P / Esc'],
+    ];
+    const keyLabel = (k: string) => k.replace('Q D / A D', getLang() === 'fr' ? 'Q D / ← →' : 'A D / ← →');
+    el.innerHTML = `
+      <div class="loading-wrap">
+        <div class="loading-top">
+          <div class="brand"><span class="brand-mark">R</span><div class="brand-text"><b>RALLYE</b><i>${esc(t('brand.tagline'))}</i></div></div>
+          <span class="season-chip">${esc(t('brand.season'))}</span>
+        </div>
+        <div class="loading-main">
+          <div class="kicker"><span class="kicker-line"></span>${esc(t('loading.title'))} · 0${s.number}</div>
+          <h1>${esc(t(s.nameKey))}</h1>
+          <div class="loading-meta"><span class="surface-dot surface-${s.surface}"></span>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km · ${esc(t(CARS[g.selection.car].nameKey))}</div>
+          <p class="loading-desc">${esc(t(s.descKey))}</p>
+          <div class="loadbar"><i></i></div>
+          <div class="loading-tip panel-glass"><small>${esc(t('loading.controls'))} · TIP</small><span>${esc(t(tipKey))}</span></div>
+        </div>
+        <div class="loading-controls panel-glass">
+          <div class="panel-kicker">${esc(t('loading.controls'))}</div>
+          <div class="ctrl-grid">
+            ${ctrls.map(([k, v]) => `<div><span>${esc(t(k))}</span><kbd>${esc(keyLabel(v))}</kbd></div>`).join('')}
+          </div>
+          <small class="pad-hint">${esc(t('loading.gamepad'))}</small>
+        </div>
+      </div>`;
+  }
+
+  // ------------------------------------------------------------------ HUD
+  renderHudStructure() {
+    const g = this.game;
+    if (!g.track) return;
+    const def = g.track.def;
+    const id = def.id;
+    this.setText('stageNum', String(def.number).padStart(2, '0'));
+    this.setText('stageName', t(def.nameKey));
+    this.setText('stageMeta', `${t('surface.' + def.surface)} · ${(def.lengthTarget / 1000).toFixed(1)} km`);
+    $('#hud-prog-name').textContent = t(def.nameKey);
+    $('#hud-note-label').textContent = getLang() === 'fr' ? 'CO-PILOTE' : 'CO-DRIVER';
+    $('#hud-gear-label').textContent = t('hud.gear').toUpperCase();
+    this.setText('drive', t('garage.drive.' + CARS[g.selection.car].drive).toUpperCase());
+    this.setText('hint', g.input.gamepadConnected ? 'Y · camera · Start · pause' : t('hud.cameraPause'));
+    this.lastHud = {};
+  }
+
+  private setText(key: string, text: string) {
+    const el = this.hudCache[key];
+    if (!el) return;
+    if (this.lastHud[key] !== text) { el.textContent = text; this.lastHud[key] = text; }
+  }
+
+  updateHUD(dt: number) {
+    const g = this.game;
+    if (g.screen !== 'race' || !g.track || !g.vehicle) return;
+    const el = this.hudCache;
+    const tel = g.vehicle.telemetry;
+    const def = g.track.def;
+    const race = g.race;
+    // timer
+    this.setText('time', formatTime(g.paused || race.phase === 'countdown' ? 0 : g.race.elapsed, false));
+    // progress
+    const prog = Math.max(0, Math.min(1, (tel.s - g.track.startS) / (g.track.finishS - g.track.startS)));
+    el.fill.style.width = `${(prog * 100).toFixed(1)}%`;
+    el.dot.style.left = `${(prog * 100).toFixed(1)}%`;
+    this.setText('pct', `${Math.round(prog * 100)}%`);
+    const nextFrac = g.race.splitIndex < 3 ? [0.25, 0.5, 0.75][g.race.splitIndex] : 1;
+    this.setText('splitLabel', g.race.splitIndex < 3 ? `${t('results.sector', { n: g.race.splitIndex + 1 })} · ${Math.round(nextFrac * 100)}%` : t('hud.finish'));
+    this.setText('lights', def.env.headlights ? `● ${t('hud.lights')}` : '');
+    // speedo
+    const kmh = Math.max(0, Math.round(tel.speed * 3.6));
+    this.setText('speed', String(kmh));
+    this.setText('gear', tel.gear === -1 ? 'R' : String(tel.gear));
+    const rpmPct = Math.max(0, Math.min(1, (tel.rpm - 700) / 6900));
+    el.rpm.style.width = `${(rpmPct * 100).toFixed(1)}%`;
+    el.rpm.classList.toggle('redline', tel.rpm > g.vehicle.cfg.redline - 350);
+    this.setText('mode', g.vehicle.autoTransmission ? t('hud.auto') : t('hud.manual'));
+    // countdown
+    const cd = g.getCountdownDisplay();
+    el.countdown.classList.toggle('show', cd.visible);
+    el.countdown.classList.toggle('go', cd.go);
+    el.cdText.textContent = cd.text;
+    const lights = el.countdown.querySelectorAll('.cd-lights i');
+    lights.forEach((l, i) => l.classList.toggle('on', i < cd.lights));
+    // finish banner
+    el.finish.classList.toggle('show', race.phase === 'coasting' || (race.phase === 'racing' && race.finished));
+    $('#hud-finish-big').textContent = t('hud.finish').toUpperCase();
+    $('#hud-finish-small').textContent = g.mode === 'championship' ? `${t('diff.' + g.selection.difficulty)} · ${t('garage.round', { n: (g.championship?.stageIndex ?? 0) + 1 })}` : t('hud.timeAttack').toUpperCase();
+    // split delta popup
+    if (race.splitPopupT > 0) {
+      race.splitPopupT -= dt;
+      el.delta.classList.add('show');
+      if (this.lastHud.deltaText !== race.splitPopupText) { el.delta.textContent = race.splitPopupText; this.lastHud.deltaText = race.splitPopupText; }
+      el.delta.className = `timer-delta show ${race.splitPopupCls}`;
+    } else {
+      el.delta.className = 'timer-delta';
+    }
+    // notes
+    const notes = g.track.upcomingNotes(tel.s, 3);
+    let num = '—', dir = '', mod = '', dist = '';
+    if (notes.length) {
+      const n = notes[0].note;
+      dist = notes[0].dist < 8 ? t('note.now').toUpperCase() : `${Math.round(notes[0].dist / 5) * 5} m`;
+      if (n.crest) { num = '⌒'; dir = t('note.crest'); mod = ''; }
+      else {
+        num = String(n.num);
+        dir = t(n.dir > 0 ? 'note.right' : 'note.left').toUpperCase();
+        const mods: string[] = [];
+        if (n.tightens) mods.push(t('note.tightens')); if (n.opens) mods.push(t('note.opens')); if (n.long) mods.push(t('note.long'));
+        mod = mods.join(' · ');
+      }
+      el.noteNext.innerHTML = notes.slice(1, 3).map((x, i) => {
+        const nn = x.note;
+        return `<span><i>${i === 0 ? '›' : '›'}</i>${nn.crest ? esc(t('note.crest')) : `${nn.num} ${esc(t(nn.dir > 0 ? 'note.right' : 'note.left'))}`}<em>${Math.round(x.dist / 5) * 5} m</em></span>`;
+      }).join('');
+    } else {
+      num = '↑'; dir = t('note.flatout').toUpperCase(); mod = ''; dist = ''; el.noteNext.innerHTML = '';
+    }
+    this.setText('noteNum', num); this.setText('noteDir', dir); this.setText('noteMod', mod); this.setText('noteDist', dist);
+    el.noteNum.classList.toggle('crest', notes.length > 0 && notes[0].note.crest);
+    // offroad / reset hint: dim speedo when off road
+    el.hud.classList.toggle('offroad', !tel.onRoad && !tel.airborne);
+  }
+
+  flashSplit(text: string, cls: 'good' | 'bad' | 'neutral') {
+    const g = this.game;
+    g.race.splitPopupText = text; g.race.splitPopupCls = cls; g.race.splitPopupT = 3.2;
+    this.lastHud.deltaText = '';
+  }
+
+  // ------------------------------------------------------------------ pause
+  private renderPause() {
+    const g = this.game;
+    const el = $('#pause');
+    const fsLabel = t(g.fullscreen ? 'settings.fullscreen.exit' : 'settings.fullscreen.enter');
+    const stage = g.track ? t(g.track.def.nameKey) : '';
+    el.innerHTML = `
+      <div class="pause-card panel">
+        <div class="pause-head"><div class="panel-kicker">RALLYE · ${esc(stage)}</div><h2>${esc(t('pause.title'))}</h2></div>
+        <div class="pause-list">
+          <button class="btn primary" data-action="resume">${ICONS.arrow}<span>${esc(t('pause.resume'))}</span></button>
+          <button class="btn" data-action="restart">${esc(t('pause.restart'))}</button>
+          <button class="btn" data-action="photo">${ICONS.camera}<span>${esc(t('pause.photo'))}</span></button>
+          <button class="btn" data-action="settings">${ICONS.gear}<span>${esc(t('pause.settings'))}</span></button>
+          <button class="btn" data-action="toggle-fullscreen">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button>
+          <button class="btn danger" data-action="quit-race">${esc(t('pause.quit'))}</button>
+        </div>
+        <p class="pause-hint">${esc(t('pause.controls'))}</p>
+      </div>`;
+  }
+
+  // ------------------------------------------------------------------ photo
+  private renderPhotoUI() {
+    const g = this.game;
+    const el = $('#photo-ui');
+    el.classList.toggle('photo-hidden', g.photo.hideUI);
+    el.innerHTML = `
+      <div class="photo-top">
+        <span class="photo-rec"><i></i>${esc(t('photo.title')).toUpperCase()}</span>
+        <span class="photo-meta">${esc(t('photo.fov'))} <b>${Math.round(g.photo.fovDeg)}°</b></span>
+      </div>
+      <div class="photo-bottom panel-glass">
+        <div class="photo-hints"><span>${esc(t('photo.hint1'))}</span><span>${esc(t('photo.hint2'))}</span><span>${esc(t('photo.hint3'))}</span></div>
+        <div class="photo-actions">
+          <button class="btn primary" data-action="save-photo">${esc(t('photo.capture'))}</button>
+          <button class="btn" data-action="exit-photo">${esc(t('photo.back'))}</button>
+        </div>
+      </div>`;
+  }
+
+  updatePhotoUI() {
+    const g = this.game;
+    const el = $('#photo-ui');
+    if (!el || el.classList.contains('hidden')) return;
+    el.classList.toggle('photo-hidden', g.photo.hideUI);
+    const meta = $('.photo-meta b', el);
+    if (meta) meta.textContent = `${Math.round(g.photo.fovDeg)}°`;
+    const toast = $('.photo-toast', el);
+    if (g.photo.savedT > 0) {
+      if (!toast) { const d = document.createElement('div'); d.className = 'photo-toast'; d.textContent = t('photo.saved'); el.appendChild(d); }
+    } else if (toast && toast.parentNode) toast.remove();
+  }
+
+  // ------------------------------------------------------------------ results
+  private renderResults(r: ResultsData) {
+    const g = this.game;
+    const el = $('#screen-results');
+    const isFinal = r.kind === 'final';
+    const car = CARS[r.car];
+    const stage = STAGES[r.stageId];
+    const ch = r.championship;
+    const medalTxt = (m: string) => m === 'none' ? t('results.medal.none') : t('results.medal.' + m);
+    const fmtGap = (a: number, b: number) => formatDelta(a - b);
+    let body = '';
+    if (!isFinal) {
+      body = `
+        <div class="results-main">
+          <div class="time-block">
+            <small>${esc(t('results.stageTime'))}</small>
+            <b class="big-time">${formatTime(r.time)}</b>
+            <div class="time-tags">
+              ${r.isNewBest ? `<span class="tag good">${esc(t('results.newRecord'))}</span>` : ''}
+              ${r.prevBest != null ? `<span class="tag">${esc(t('results.previousBest'))} ${formatTime(r.prevBest)}</span>` : ''}
+              ${r.ghostSaved && g.mode === 'timeattack' ? `<span class="tag ghost">${esc(t('results.ghostSaved'))}</span>` : ''}
+            </div>
+          </div>
+          <div class="medal-col">
+            <div class="medal-badge ${r.medal ?? 'none'}">${ICONS.trophy}<span>${esc(medalTxt(r.medal ?? 'none'))}</span></div>
+            <div class="target-list">
+              <div class="${(r.time ?? 0) <= stage.benchmarks.gold ? 'hit' : ''}"><small>${esc(t('results.goldTarget'))}</small><b>${formatTime(stage.benchmarks.gold)}</b><i>${fmtGap(r.time ?? 0, stage.benchmarks.gold)}</i></div>
+              <div class="${(r.time ?? 0) <= stage.benchmarks.silver ? 'hit' : ''}"><small>${esc(t('results.silverTarget'))}</small><b>${formatTime(stage.benchmarks.silver)}</b><i>${fmtGap(r.time ?? 0, stage.benchmarks.silver)}</i></div>
+              <div class="${(r.time ?? 0) <= stage.benchmarks.bronze ? 'hit' : ''}"><small>${esc(t('results.bronzeTarget'))}</small><b>${formatTime(stage.benchmarks.bronze)}</b><i>${fmtGap(r.time ?? 0, stage.benchmarks.bronze)}</i></div>
+            </div>
+          </div>
+        </div>
+        ${ch ? `<div class="champ-line"><span>${esc(t('garage.round', { n: (ch.stageIndex ?? 0) + 1 }))} / 3</span><b>${esc(t('results.total'))}: ${formatTime(ch.total)}</b><small>${esc(t('diff.' + ch.difficulty))} · ${esc(t('results.rivalTarget', { level: t('diff.' + ch.difficulty) }))} ${formatTime(ch.target)}</small></div>` : ''}
+        <div class="splits-row">
+          ${r.splits.map((s, i) => `<div class="split-cell"><small>${esc(t('results.sector', { n: i + 1 }))}</small><b>${formatTime(s)}</b></div>`).join('')}
+        </div>`;
+    } else {
+      const fc = r.championship!;
+      body = `
+        <div class="results-main final">
+          <div class="time-block">
+            <small>${esc(t('results.total'))}</small>
+            <b class="big-time">${formatTime(fc.total)}</b>
+            <div class="time-tags">
+              ${fc.newChampBest ? `<span class="tag good">${esc(t('results.newChampRecord'))}</span>` : ''}
+              ${fc.bestPrev != null ? `<span class="tag">${esc(t('results.champBest', { level: t('diff.' + fc.difficulty) }))} ${formatTime(fc.bestPrev)}</span>` : ''}
+            </div>
+          </div>
+          <div class="medal-col">
+            <div class="medal-badge ${fc.finalMedal}">${ICONS.trophy}<span>${esc(medalTxt(fc.finalMedal))}</span></div>
+            <div class="target-list">
+              <div class="${fc.total <= fc.target ? 'hit' : ''}"><small>${esc(t('results.rivalTarget', { level: t('diff.' + fc.difficulty) }))}</small><b>${formatTime(fc.target)}</b><i>${fmtGap(fc.total, fc.target)}</i></div>
+              <div class="${fc.total <= fc.target ? 'hit' : ''}"><small>${esc(t('diff.' + fc.difficulty))}</small><b>${esc(fc.total <= fc.target ? t('results.rivalBeat') : t('results.rivalLost'))}</b><i>${fmtGap(fc.total, fc.target)}</i></div>
+            </div>
+          </div>
+        </div>
+        <div class="rounds-list">
+          ${fc.times.map((tm, i) => {
+            const sid = STAGE_ORDER[i];
+            return `<div class="round-row"><span class="round-num">0${i + 1}</span><span class="round-name"><b>${esc(t(STAGES[sid].nameKey))}</b><small>${esc(t('stage.' + sid + '.short'))}${fc.splits[i] ? ' · ' + fc.splits[i].map(x => formatTime(x)).join(' / ') : ''}</small></span><b class="round-time">${formatTime(tm)}</b></div>`;
+          }).join('')}
+        </div>`;
+    }
+    el.innerHTML = `
+      <div class="screen-veil results-veil"></div>
+      ${this.topbarHTML({ mode: isFinal ? t('results.champTitle') : t('results.stageTitle') })}
+      <main class="results-wrap">
+        <div class="results-card panel">
+          <div class="results-head">
+            <div class="panel-kicker">${esc(isFinal ? t('results.champTitle') : t('results.stageTitle'))}${isFinal ? '' : ' · 0' + stage.number}</div>
+            <h1>${esc(isFinal ? t('results.toResults') : t(stage.nameKey))}</h1>
+            <p>${esc(t(car.nameKey))} · ${esc(t('livery.' + r.liveryId))}${isFinal && ch ? ` · ${esc(t('diff.' + ch.difficulty))}` : ''}</p>
+          </div>
+          ${body}
+          <div class="results-actions">
+            ${r.buttons.map(b => `<button class="btn ${b.primary ? 'primary' : ''}" data-action="results-action" data-act="${b.action}">${esc(t(b.labelKey))}${b.primary ? ICONS.arrow : ''}</button>`).join('')}
+          </div>
+        </div>
+      </main>`;
+  }
+
+  // ------------------------------------------------------------------ settings
+  renderSettings() {
+    const g = this.game;
+    const modal = $('#settings-modal');
+    if (!g.settingsOpen) { modal.classList.add('hidden'); modal.innerHTML = ''; return; }
+    modal.classList.remove('hidden');
+    const s = g.settings;
+    const scrollEl = $('.settings-scroll', modal);
+    if (scrollEl) this.settingsScroll = scrollEl.scrollTop;
+    const fsLabel = t(g.fullscreen ? 'settings.fullscreen.exit' : 'settings.fullscreen.enter');
+    const seg = (key: string, options: [string, string][], value: string) => `<div class="segmented">${options.map(([v, l]) => `<button class="seg ${v === value ? 'active' : ''}" data-setting="${key}" data-value="${v}">${esc(l)}</button>`).join('')}</div>`;
+    const range = (key: string, label: string, value: number, min: number, max: number, step: number, fmt: (v: number) => string) => `
+      <div class="set-row range-row">
+        <label for="set-${key}">${esc(label)}</label>
+        <div class="range-wrap"><input id="set-${key}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-setting="${key}" /><output data-out="${key}">${fmt(value)}</output></div>
+      </div>`;
+    modal.innerHTML = `
+      <div class="settings-card panel" role="dialog" aria-modal="true" aria-label="${esc(t('settings.title'))}">
+        <header class="settings-head"><div><div class="panel-kicker">RALLYE</div><h2>${esc(t('settings.title'))}</h2></div><button class="icon-btn close" data-action="close-settings" aria-label="${esc(t('common.close'))}">✕</button></header>
+        <div class="settings-scroll">
+          <section>
+            <h3>${esc(t('settings.display'))}</h3>
+            <div class="set-row"><label for="set-lang">${esc(t('settings.language'))}</label>
+              <select id="set-lang" data-setting="lang"><option value="auto" ${s.lang === 'auto' ? 'selected' : ''}>${esc(t('settings.langAuto'))}</option><option value="en" ${s.lang === 'en' ? 'selected' : ''}>English</option><option value="fr" ${s.lang === 'fr' ? 'selected' : ''}>Français</option></select>
+            </div>
+            <div class="set-row"><label>${esc(t('settings.fullscreen'))}</label><button class="btn small-btn" data-action="toggle-fullscreen">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button></div>
+            ${g.fullscreenError ? `<div class="set-error">${esc(g.fullscreenError)}</div>` : ''}
+            <div class="set-row col"><label>${esc(t('settings.quality'))}</label>${seg('quality', (['low', 'balanced', 'high', 'ultra'] as QualityId[]).map(q => [q, t(QUALITY[q].nameKey)]), s.quality)}<small class="set-note">${esc(t('settings.qualityNote'))}</small></div>
+            <div class="set-row"><label>${esc(t('settings.dynamicRes'))}</label><button class="switch ${s.dynamicRes ? 'on' : ''}" data-setting="dynamicRes" data-value="${s.dynamicRes ? 'off' : 'on'}" role="switch" aria-checked="${s.dynamicRes}"><i></i></button></div>
+            <small class="set-note">${esc(t('settings.dynamicResNote'))}</small>
+          </section>
+          <section>
+            <h3>${esc(t('settings.gameplay'))}</h3>
+            ${range('fov', t('settings.fov'), s.fov, 50, 82, 1, v => `${v}°`)}
+            ${range('shake', t('settings.shake'), s.shake, 0, 1.5, 0.1, v => `${Math.round(v * 100)}%`)}
+            <div class="set-row"><label>${esc(t('settings.transmission'))}</label>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
+            <div class="set-row"><label>${esc(t('settings.camera'))}</label>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
+            <div class="set-row"><label>${esc(t('garage.ghost'))}</label><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}"><i></i></button></div>
+            <small class="set-note">${esc(t('settings.assists'))}</small>
+          </section>
+          <section>
+            <h3>${esc(t('settings.audio'))}</h3>
+            ${range('volumeMaster', t('settings.volume.master'), s.volumeMaster, 0, 1, 0.05, v => `${Math.round(v * 100)}%`)}
+            ${range('volumeSfx', t('settings.volume.sfx'), s.volumeSfx, 0, 1, 0.05, v => `${Math.round(v * 100)}%`)}
+            ${range('volumeMusic', t('settings.volume.music'), s.volumeMusic, 0, 1, 0.05, v => `${Math.round(v * 100)}%`)}
+          </section>
+          <p class="credits">${esc(t('settings.credits'))}</p>
+        </div>
+        <footer class="settings-foot"><button class="btn primary" data-action="close-settings">${esc(t('common.close'))}</button></footer>
+      </div>`;
+    const sc = $('.settings-scroll', modal);
+    if (sc) sc.scrollTop = this.settingsScroll;
+  }
+
+  // ------------------------------------------------------------------ error
+  renderError(msg?: string) {
+    const el = $('#screen-error');
+    el.innerHTML = `
+      <div class="error-card panel">
+        <div class="brand-mark big">!</div>
+        <div class="panel-kicker">RALLYE · WebGPU</div>
+        <h1>${esc(t('error.webgpuTitle'))}</h1>
+        <p>${esc(msg || t('error.webgpuBody'))}</p>
+        <p class="error-hint">${esc(t('error.webgpuBody'))}</p>
+      </div>`;
+  }
+
+  showError(msg: string) {
+    const el = $('#screen-error');
+    el.classList.remove('hidden');
+    el.innerHTML = `<div class="error-card panel"><div class="brand-mark big">!</div><div class="panel-kicker">RALLYE</div><h1>${esc(t('error.deviceLost'))}</h1><p>${esc(msg)}</p></div>`;
+  }
+
+  toast(text: string, cls = '') {
+    const el = this.hudCache.toasts;
+    if (!el) return;
+    el.textContent = text;
+    el.className = `toast show ${cls}`;
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => { el.className = 'toast'; }, 2600);
+  }
+
+  // ------------------------------------------------------------------ events
+  private onClick(e: Event) {
+    const target = (e.target as HTMLElement).closest('[data-action],[data-setting]') as HTMLElement | null;
+    if (!target) return;
+    const action = target.dataset.action;
+    const g = this.game;
+    if (!action && target.dataset.setting && target.tagName === 'BUTTON') {
+      g.changeSetting(target.dataset.setting, target.dataset.value);
+      return;
+    }
+    if (!action) return;
+    g.audio.click(); g.audio.resume();
+    switch (action) {
+      case 'open-garage': g.openGarage(target.dataset.mode as ModeId); break;
+      case 'resume-championship': g.resumeChampionship(); break;
+      case 'settings': g.openSettings('current'); break;
+      case 'close-settings': g.closeSettings(); break;
+      case 'toggle-fullscreen': g.toggleFullscreen(); break;
+      case 'toggle-mute': g.toggleMute(); break;
+      case 'cycle-lang': g.cycleQuickLanguage(); break;
+      case 'select-car': g.selectCar(target.dataset.id as CarId); break;
+      case 'select-livery': g.selectLivery(Number(target.dataset.i)); break;
+      case 'select-stage': if (g.mode === 'timeattack') g.selectStage(target.dataset.id as StageId); break;
+      case 'toggle-ghost': g.changeSetting('ghost', g.settings.ghost ? 'off' : 'on'); break;
+      case 'start-selected': g.startSelected(); break;
+      case 'go-title': g.goTitle(); break;
+      case 'resume': g.setPaused(false); break;
+      case 'restart': g.restartRace(); break;
+      case 'photo': g.enterPhoto(); break;
+      case 'exit-photo': g.exitPhoto(); break;
+      case 'save-photo': g.savePhoto(); break;
+      case 'quit-race': g.quitToTitle(); break;
+      case 'results-action': g.resultsAction(target.dataset.act || ''); break;
+    }
+  }
+
+  private onForm(e: Event, live = false) {
+    const target = e.target as HTMLInputElement | HTMLSelectElement;
+    if (!target?.dataset?.setting) return;
+    const g = this.game;
+    const key = target.dataset.setting;
+    let value: any = target.value;
+    if (target.type === 'range') value = Number(target.value);
+    if (key === 'quality' && target.tagName === 'SELECT') return;
+    if (live) {
+      const out = this.root.querySelector(`[data-out="${key}"]`) as HTMLOutputElement | null;
+      if (out) out.textContent = key === 'fov' ? `${value}°` : `${Math.round(Number(value) * 100)}%`;
+      g.applyLiveRange(key, Number(value));
+      return;
+    }
+    g.changeSetting(key, value);
+  }
+}

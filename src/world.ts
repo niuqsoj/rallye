@@ -1,0 +1,757 @@
+import { PropBuilder, MeshBuilder, mergePropMeshes } from './geometry';
+import { clamp, lerp, smoothstep, type V3 } from './math';
+import { fbm2, mulberry32, valueNoise2, type Rng } from './noise';
+import { makeLocateResult, Track } from './track';
+import type { StageDef } from './config';
+
+export interface StaticMeshData { vertices: Float32Array; indices: Uint32Array }
+export interface PropMeshData { vertices: Float32Array; indices: Uint32Array }
+export interface InstanceSet {
+  kind: 'pine' | 'birch' | 'rock' | 'grass';
+  data: Float32Array; // 8 floats/instance: x,y,z,scale, yaw, tint, phase, swayMul
+  count: number;
+  castShadow: boolean;
+}
+export interface BannerSpec {
+  startLabel: string;
+  finishLabel: string;
+  stageName: string;
+  sponsors: [string, string, string];
+  numbers: string;
+}
+export interface WorldData {
+  terrain: StaticMeshData;
+  road: StaticMeshData;
+  banners: StaticMeshData;
+  props: PropMeshData;
+  instances: InstanceSet[];
+  bannerSpec: BannerSpec;
+  colliderCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// Procedural nature meshes (vertex-coloured prop format)
+// ---------------------------------------------------------------------------
+
+const ROCK_COL: [number, number, number] = [0.27, 0.26, 0.24];
+
+function addTier(b: PropBuilder, segs: number, yBase: number, height: number, radius: number, rng: Rng, hue: number, swayBase: number) {
+  const rings: { pts: V3[]; cols: [number, number, number][]; sway: number }[] = [];
+  const fractions = [0, 0.38, 0.72];
+  const radii = [1, 0.58, 0.3];
+  for (let r = 0; r < 3; r++) {
+    const pts: V3[] = [];
+    const cols: [number, number, number][] = [];
+    const n = segs;
+    const rr = radius * radii[r];
+    const yy = yBase + height * fractions[r];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + r * 0.25;
+      const jag = 1 + (i % 2 === 0 ? 0.13 : -0.1) * (1 - r * 0.25) + (rng() - 0.5) * 0.1;
+      const droop = r === 0 ? (i % 2 === 0 ? 0.06 : -0.22) * (rng() * 0.6 + 0.6) : (rng() - 0.5) * 0.06;
+      pts.push([Math.cos(a) * rr * jag, yy + droop - (r === 0 ? 0 : 0), Math.sin(a) * rr * jag]);
+      const shade = 0.72 + r * 0.22 + (rng() - 0.5) * 0.12;
+      cols.push([0.045 * shade * hue, 0.105 * shade * (0.9 + hue * 0.15), 0.055 * shade, ]);
+    }
+    rings.push({ pts, cols, sway: swayBase + r * 0.22 });
+  }
+  for (let r = 0; r < 2; r++) {
+    const A = rings[r], B = rings[r + 1];
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      // Use vertex normals computed radially outward/up: build via direct vertex() calls for smoother rings.
+      const n0: V3 = [A.pts[i][0], radius * 0.55, A.pts[i][2]];
+      const n1: V3 = [A.pts[j][0], radius * 0.55, A.pts[j][2]];
+      const n2: V3 = [B.pts[j][0], radius * 0.55, B.pts[j][2]];
+      const n3: V3 = [B.pts[i][0], radius * 0.55, B.pts[i][2]];
+      const norm = (n: V3): V3 => { const l = Math.hypot(n[0], n[1], n[2]) || 1; return [n[0] / l, n[1] / l, n[2] / l]; };
+      const ia = b.vertex(A.pts[i], norm(n0), A.cols[i], A.sway, 0.9, 0, 1);
+      const ib = b.vertex(A.pts[j], norm(n1), A.cols[j], A.sway, 0.9, 0, 1);
+      const ic = b.vertex(B.pts[j], norm(n2), B.cols[j], B.sway, 0.9, 0, 1);
+      const id = b.vertex(B.pts[i], norm(n3), B.cols[i], B.sway, 0.9, 0, 1);
+      b.indices.push(ia, ic, ib, ia, id, ic, ia, ib, ic, ia, ic, id); // double-sided
+    }
+  }
+  // apex
+  const top: V3 = [0, yBase + height, 0];
+  const C = rings[2];
+  const apexSway = swayBase + 0.75;
+  const apexCol: [number, number, number] = [0.06 * hue, 0.14 * (0.9 + hue * 0.15), 0.07];
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    b.tri(C.pts[i], C.pts[j], top, apexCol, 0.9, 0, 1, [C.sway, C.sway, apexSway]);
+  }
+}
+
+export function makePineMesh(): PropMeshData {
+  const b = new PropBuilder();
+  const rng = mulberry32(1234);
+  // trunk
+  b.cylinder([0, 0, 0], [0, 4.0, 0], 0.24, 0.1, 6, [0.19, 0.115, 0.065], { rough: 0.95, snow: 0.2, swayA: 0, swayB: 0.12, cap: false });
+  const tiers: [number, number, number][] = [
+    [1.25, 2.25, 2.15], [2.35, 2.2, 1.85], [3.35, 2.05, 1.5], [4.3, 1.85, 1.12], [5.2, 1.9, 0.72],
+  ];
+  for (let i = 0; i < tiers.length; i++) {
+    addTier(b, 9, tiers[i][0], tiers[i][1], tiers[i][2], rng, 1.0, 0.1 + i * 0.1);
+  }
+  return b.build();
+}
+
+function addBlob(b: PropBuilder, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, col: [number, number, number], rng: Rng, sway: number, rough = 0.9, snow = 1) {
+  // distorted octahedron (8 triangles, double-sided)
+  const dirs: V3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const pts: V3[] = dirs.map((d, i) => {
+    const k = i < 2 ? 1 : 0.82;
+    const j1 = 0.9 + rng() * 0.22, j2 = 0.9 + rng() * 0.22;
+    return [cx + d[0] * rx * j1, cy + d[1] * ry * (i < 2 ? 0.72 : k * j2), cz + d[2] * rz * j2];
+  });
+  const faces = [[0, 2, 4], [4, 2, 1], [1, 2, 5], [5, 2, 0], [0, 4, 3], [4, 1, 3], [1, 5, 3], [5, 0, 3]];
+  for (const f of faces) {
+    const A = pts[f[0]], B = pts[f[1]], C = pts[f[2]];
+    // outward-ish normal from blob centre
+    const nx = (A[0] + B[0] + C[0]) / 3 - cx, ny = (A[1] + B[1] + C[1]) / 3 - cy, nz = (A[2] + B[2] + C[2]) / 3 - cz;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    const n: V3 = [nx / nl, ny / nl, nz / nl];
+    const shade = 0.82 + rng() * 0.3;
+    const c: [number, number, number] = [col[0] * shade, col[1] * shade, col[2] * shade];
+    const ia = b.vertex(A, n, c, sway, rough, 0, snow);
+    const ib = b.vertex(B, n, c, sway, rough, 0, snow);
+    const ic = b.vertex(C, n, c, sway, rough, 0, snow);
+    b.indices.push(ia, ib, ic, ia, ic, ib);
+  }
+}
+
+export function makeBirchMesh(): PropMeshData {
+  const b = new PropBuilder();
+  const rng = mulberry32(777);
+  b.cylinder([0, 0, 0], [0, 2.8, 0], 0.13, 0.09, 6, [0.62, 0.6, 0.55], { rough: 0.8, snow: 0.25, swayA: 0, swayB: 0.2, cap: false });
+  b.cylinder([0, 2.8, 0], [0.25, 5.6, 0.1], 0.09, 0.035, 5, [0.7, 0.68, 0.62], { rough: 0.8, snow: 0.25, swayA: 0.2, swayB: 0.6, cap: false });
+  // dark bark marks
+  for (let i = 0; i < 4; i++) {
+    const y = 0.7 + i * 0.7;
+    b.box([0.04, y, 0.09], 0.16, 0.07, 0.03, [0.08, 0.08, 0.07], { rough: 0.95, snow: 0 });
+  }
+  const leafA: [number, number, number] = [0.34, 0.34, 0.075];
+  const leafB: [number, number, number] = [0.43, 0.36, 0.06];
+  const clusters: [number, number, number, number][] = [
+    [0.15, 5.6, 0.1, 1.15], [-0.75, 4.9, 0.25, 0.95], [0.95, 4.75, -0.2, 1.0], [0.3, 4.6, 0.9, 0.92],
+    [-0.2, 4.4, -0.85, 0.95], [0.6, 5.2, -0.65, 0.8], [-0.5, 5.3, -0.4, 0.82],
+  ];
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
+    addBlob(b, c[0], c[1], c[2], c[3] * 1.15, c[3] * 0.85, c[3] * 1.05, i % 2 ? leafA : leafB, rng, 0.55 + i * 0.05, 0.9, 0.55);
+  }
+  return b.build();
+}
+
+export function makeRockMesh(): PropMeshData {
+  const b = new PropBuilder();
+  const rng = mulberry32(4242);
+  const rings = [
+    { y: -0.25, r: 0.95, n: 7 },
+    { y: 0.35, r: 1.0, n: 7 },
+    { y: 0.82, r: 0.62, n: 6 },
+  ];
+  const ringPts: { pts: V3[]; shades: number[] }[] = [];
+  for (let ri = 0; ri < rings.length; ri++) {
+    const R = rings[ri];
+    const pts: V3[] = [], shades: number[] = [];
+    const off = ri * 0.7;
+    for (let i = 0; i < 7; i++) {
+      const a = off + (i / 7) * Math.PI * 2;
+      const rr = R.r * lerp(R.r < 0.7 ? 0.45 : 0.72, 1.12, rng());
+      const yy = R.y + (rng() - 0.5) * 0.28 * (ri === 2 ? 0.6 : 1);
+      pts.push([Math.cos(a) * rr, yy, Math.sin(a) * rr]);
+      shades.push(0.8 + rng() * 0.35);
+    }
+    // make polygon with 7 points per ring regardless
+    ringPts.push({ pts, shades });
+  }
+  const col = (k: number): [number, number, number] => [ROCK_COL[0] * k, ROCK_COL[1] * k, ROCK_COL[2] * k * 0.94];
+  const addQuadDouble = (p0: V3, p1: V3, p2: V3, p3: V3, k: number, k2: number) => {
+    let n = [0, 1, 0] as V3;
+    const e1: V3 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    const e2: V3 = [p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]];
+    n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const l = Math.hypot(n[0], n[1], n[2]) || 1;
+    n = [n[0] / l, n[1] / l, n[2] / l];
+    if (n[1] < 0) n = [-n[0], -n[1], -n[2]];
+    const verts = [p0, p1, p2, p3];
+    const ks = [k, k, k2, k2];
+    const idx: number[] = [];
+    for (let i = 0; i < 4; i++) idx.push(b.vertex(verts[i], n, col(ks[i]), 0, 0.92, 0, 1));
+    b.indices.push(idx[0], idx[1], idx[2], idx[0], idx[2], idx[3]);
+    // duplicate reversed for double-sided rendering
+    const idxR: number[] = [];
+    for (let i = 0; i < 4; i++) idxR.push(b.vertex(verts[i], [-n[0], -n[1], -n[2]], col(ks[i]), 0, 0.92, 0, 1));
+    b.indices.push(idxR[0], idxR[2], idxR[1], idxR[0], idxR[3], idxR[2]);
+  };
+  for (let ri = 0; ri < 2; ri++) {
+    const A = ringPts[ri], C = ringPts[ri + 1];
+    for (let i = 0; i < 7; i++) {
+      const j = (i + 1) % 7;
+      addQuadDouble(A.pts[i], A.pts[j], C.pts[j], C.pts[i], A.shades[i], C.shades[i]);
+    }
+  }
+  // caps
+  for (let i = 1; i < 6; i++) {
+    const C = ringPts[2];
+    b.tri([0, 1.08, 0], C.pts[i], C.pts[i + 1], col(1.1), 0.92, 0, 1);
+    b.tri([0, 1.08, 0], C.pts[i + 1], C.pts[i], col(0.72), 0.92, 0, 1);
+    const A = ringPts[0];
+    b.tri([0, -0.36, 0], A.pts[i], A.pts[i + 1], col(0.5), 0.92, 0, 0.2);
+  }
+  return b.build();
+}
+
+export function makeGrassMesh(): PropMeshData {
+  const b = new PropBuilder();
+  const rng = mulberry32(987);
+  const blades = 7;
+  for (let i = 0; i < blades; i++) {
+    const ang = (i / blades) * Math.PI * 2 + rng() * 0.6;
+    const lean = 0.25 + rng() * 0.4;
+    const h = 0.42 + rng() * 0.28;
+    const w = 0.035 + rng() * 0.02;
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    const px = -dz, pz = dx;
+    const base: V3 = [dx * 0.04, 0, dz * 0.04];
+    const mid: V3 = [dx * (0.04 + lean * 0.35), h * 0.55, dz * (0.04 + lean * 0.35)];
+    const tip: V3 = [dx * (0.04 + lean * 0.9), h, dz * (0.04 + lean * 0.9)];
+    const colBase: [number, number, number] = [0.075, 0.125, 0.04];
+    const colMid: [number, number, number] = [0.15, 0.21, 0.065];
+    const colTip: [number, number, number] = [0.3, 0.32, 0.11];
+    const n: V3 = [dx * 0.25, 0.9, dz * 0.25];
+    const nl = Math.hypot(n[0], n[1], n[2]);
+    n[0] /= nl; n[1] /= nl; n[2] /= nl;
+    const v = (p: V3, off: number, c: [number, number, number], sway: number) => b.vertex([p[0] + px * off, p[1], p[2] + pz * off], n, c, sway, 0.92, 0, 0.25);
+    const a0 = v(base, -w, colBase, 0), a1 = v(base, w, colBase, 0);
+    const m0 = v(mid, -w * 0.7, colMid, 0.5), m1 = v(mid, w * 0.7, colMid, 0.5);
+    const t0 = v(tip, 0, colTip, 1);
+    b.indices.push(a0, a1, m1, a0, m1, m0, m0, m1, t0, m0, t0, m1);
+  }
+  return b.build();
+}
+
+// ---------------------------------------------------------------------------
+// Terrain + road meshes
+// ---------------------------------------------------------------------------
+
+function buildTerrainMesh(track: Track): StaticMeshData {
+  const { cols, rows, cell, originX, originZ, heights } = track;
+  const verts = new Float32Array(cols * rows * 8);
+  const idx = new Uint32Array((cols - 1) * (rows - 1) * 6);
+  let p = 0;
+  for (let iz = 0; iz < rows; iz++) {
+    for (let ix = 0; ix < cols; ix++) {
+      const x = originX + ix * cell, z = originZ + iz * cell;
+      const h = heights[iz * cols + ix];
+      const hl = heights[iz * cols + Math.max(0, ix - 1)], hr = heights[iz * cols + Math.min(cols - 1, ix + 1)];
+      const hd = heights[Math.max(0, iz - 1) * cols + ix], hu = heights[Math.min(rows - 1, iz + 1) * cols + ix];
+      const nx = hl - hr, nz = hd - hu, ny = 2 * cell;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      verts[p++] = x; verts[p++] = h; verts[p++] = z;
+      verts[p++] = nx / nl; verts[p++] = ny / nl; verts[p++] = nz / nl;
+      verts[p++] = x; verts[p++] = z;
+    }
+  }
+  let q = 0;
+  for (let iz = 0; iz < rows - 1; iz++) {
+    for (let ix = 0; ix < cols - 1; ix++) {
+      const a = iz * cols + ix, b = a + 1, c = a + cols, d = c + 1;
+      idx[q++] = a; idx[q++] = c; idx[q++] = b;
+      idx[q++] = b; idx[q++] = c; idx[q++] = d;
+    }
+  }
+  return { vertices: verts, indices: idx };
+}
+
+function buildRoadMesh(track: Track): StaticMeshData {
+  const ss = track.samples;
+  const N = ss.length;
+  // Lateral columns in multiples of halfWidth: shoulders + road core.
+  const colsF = [-1.7, -1.0, -0.5, 0, 0.5, 1.0, 1.7];
+  const C = colsF.length;
+  const verts = new Float32Array(N * C * 8);
+  const idx = new Uint32Array((N - 1) * (C - 1) * 6);
+  const outerNormal: [number, number, number] = [0, 1, 0];
+  let p = 0;
+  for (let i = 0; i < N; i++) {
+    const s = ss[i];
+    const tb = Math.tan(s.bank);
+    for (let c = 0; c < C; c++) {
+      const cf = colsF[c];
+      const lat = cf * s.halfWidth;
+      const x = s.x + s.rx * lat;
+      const z = s.z + s.rz * lat;
+      let y = s.y + lat * tb;
+      let nx = s.nx, ny = s.ny, nz = s.nz;
+      if (Math.abs(cf) > 1.01) {
+        // shoulder blends down to terrain height at the outer edge
+        y = track.heightAt(x, z) + 0.02;
+        track.terrainNormal(x, z, outerNormal);
+        nx = outerNormal[0]; ny = outerNormal[1]; nz = outerNormal[2];
+        if (Math.abs(cf) < 1.5) {
+          y = lerp(s.y + lat * tb, y, (Math.abs(cf) - 1.0) / 0.7 * 0.65);
+        }
+      }
+      verts[p++] = x; verts[p++] = y; verts[p++] = z;
+      verts[p++] = nx; verts[p++] = ny; verts[p++] = nz;
+      verts[p++] = cf; verts[p++] = s.s;
+    }
+  }
+  let q = 0;
+  for (let i = 0; i < N - 1; i++) {
+    for (let c = 0; c < C - 1; c++) {
+      const a = i * C + c, b = a + 1, d = a + C, e = d + 1;
+      // winding: need upward-facing (CCW when seen from above); columns go left->right, rows forward
+      idx[q++] = a; idx[q++] = b; idx[q++] = d;
+      idx[q++] = b; idx[q++] = e; idx[q++] = d;
+    }
+  }
+  return { vertices: verts, indices: idx };
+}
+
+// ---------------------------------------------------------------------------
+// World generation
+// ---------------------------------------------------------------------------
+
+const SPONSORS: [string, string, string][] = [
+  ['RALLYE', 'AIGLE PNEUS', 'NORD FUEL'],
+  ['RALLYE', 'VIF LUBRIFIANTS', 'COL GARAGE'],
+  ['RALLYE', 'GIVRE ÉNERGIE', 'NORD FUEL'],
+];
+
+export type WorldLabels = BannerSpec | { start: string; finish: string; stageName: string; number: string };
+
+export function generateWorld(track: Track, def: StageDef, labels: WorldLabels): WorldData {
+  const rng = mulberry32(def.seed ^ 0x5bd1e995);
+  const world = new PropBuilder();
+  const banners = new MeshBuilder();
+  const instances: InstanceSet[] = [];
+
+  const terrain = buildTerrainMesh(track);
+  const road = buildRoadMesh(track);
+  const hwMinX = track.originX + 20, hwMaxX = track.originX + (track.cols - 1) * track.cell - 20;
+  const hwMinZ = track.originZ + 20, hwMaxZ = track.originZ + (track.rows - 1) * track.cell - 20;
+
+  // ---------------- Instanced trees / rocks / grass ----------------
+  const pineData: number[] = [], birchData: number[] = [], rockData: number[] = [], grassData: number[] = [];
+  const occupied = new Map<string, { x: number; z: number; r: number }[]>();
+  const cellKey = (x: number, z: number) => `${Math.floor(x / 5)},${Math.floor(z / 5)}`;
+  const tooClose = (x: number, z: number, r: number) => {
+    const bx = Math.floor(x / 5), bz = Math.floor(z / 5);
+    for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+      const arr = occupied.get(`${bx + ox},${bz + oz}`);
+      if (!arr) continue;
+      for (const o of arr) if ((o.x - x) ** 2 + (o.z - z) ** 2 < (o.r + r) ** 2) return true;
+    }
+    return false;
+  };
+  const occupy = (x: number, z: number, r: number) => {
+    const k = cellKey(x, z);
+    let arr = occupied.get(k);
+    if (!arr) { arr = []; occupied.set(k, arr); }
+    arr.push({ x, z, r });
+  };
+  const loc = makeLocateResult();
+
+  interface CandOpts {
+    count: number; minLat: number; maxLat: number; cluster: number; clusterThreshold: number;
+    scaleMin: number; scaleMax: number; kind: 'tree' | 'rock'; radius: number; obstacleRadius: number; height: number;
+  }
+
+  const placeScatter = (opts: CandOpts, data: number[]) => {
+    let placed = 0, attempts = 0;
+    const maxAttempts = opts.count * 25;
+    while (placed < opts.count && attempts < maxAttempts) {
+      attempts++;
+      const s = rng() * track.length;
+      const side = rng() < 0.5 ? -1 : 1;
+      const latMag = opts.minLat + (opts.maxLat - opts.minLat) * Math.pow(rng(), 1.65);
+      const c = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
+      track.centerAt(s, c);
+      const along = (rng() - 0.5) * 3.0;
+      const lat = side * latMag;
+      const x = c.x + c.rx * lat + c.fx * along;
+      const z = c.z + c.rz * lat + c.fz * along;
+      if (x < hwMinX || x > hwMaxX || z < hwMinZ || z > hwMaxZ) continue;
+      track.locate(x, z, undefined, loc);
+      const absLat = Math.abs(loc.lateral);
+      if (absLat < loc.halfWidth + 4.6 || absLat > opts.maxLat + 7) continue;
+      const y = track.heightAt(x, z);
+      // slope check
+      const e = 2.0;
+      const slope = Math.abs(track.heightAt(x + e, z) - track.heightAt(x - e, z)) + Math.abs(track.heightAt(x, z + e) - track.heightAt(x, z - e));
+      if (slope > e * 1.25) continue;
+      if (opts.cluster > 0) {
+        const n = fbm2(x * 0.0085 + 11.3, z * 0.0085 - 7.7, 3, def.seed & 0xffff);
+        if (n < opts.clusterThreshold) continue;
+      }
+      const scale = lerp(opts.scaleMin, opts.scaleMax, rng());
+      if (tooClose(x, z, 1.4 * scale)) continue;
+      occupy(x, z, 1.3 * scale);
+      const yaw = rng() * Math.PI * 2;
+      const tint = 0.82 + rng() * 0.32;
+      const phase = rng() * Math.PI * 2;
+      data.push(x, y - 0.12, z, scale, yaw, tint, phase, 1.0);
+      placed++;
+      if (opts.kind === 'tree' && absLat < 12.5) {
+        track.obstacles.push({ x, z, y, radius: opts.obstacleRadius * scale, height: 5.5, kind: 'tree' });
+      } else if (opts.kind === 'rock' && absLat < 12.5) {
+        track.obstacles.push({ x, z, y, radius: opts.obstacleRadius * scale, height: opts.height * scale, kind: 'rock' });
+      }
+    }
+  };
+
+  const dense = def.trees.dense;
+  // Pines
+  placeScatter({
+    count: def.trees.pines, minLat: 6.2, maxLat: dense ? 44 : 38, cluster: 1,
+    clusterThreshold: dense ? 0.3 : 0.4, scaleMin: dense ? 0.76 : 0.72, scaleMax: dense ? 1.42 : 1.3,
+    kind: 'tree', radius: 1.4, obstacleRadius: 0.5, height: 6,
+  }, pineData);
+  // Birches
+  if (def.trees.birches > 0) {
+    placeScatter({
+      count: def.trees.birches, minLat: 6.0, maxLat: 30, cluster: 1, clusterThreshold: dense ? 0.28 : 0.38,
+      scaleMin: 0.8, scaleMax: 1.25, kind: 'tree', radius: 1.0, obstacleRadius: 0.36, height: 5,
+    }, birchData);
+  }
+  // Rocks
+  placeScatter({
+    count: def.trees.rocks, minLat: 5.4, maxLat: 36, cluster: 1, clusterThreshold: 0.3,
+    scaleMin: 0.45, scaleMax: 1.45, kind: 'rock', radius: 1.2, obstacleRadius: 0.62, height: 1.2,
+  }, rockData);
+
+  // Grass clumps (no colliders, denser near the verge)
+  {
+    let placed = 0, attempts = 0;
+    const target = def.trees.grass;
+    while (placed < target && attempts < target * 6) {
+      attempts++;
+      const s = rng() * track.length;
+      const side = rng() < 0.5 ? -1 : 1;
+      const latMag = 2.85 + Math.pow(rng(), 1.7) * 13.5;
+      const c = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
+      track.centerAt(s, c);
+      const x = c.x + c.rx * side * latMag, z = c.z + c.rz * side * latMag;
+      if (x < hwMinX || x > hwMaxX || z < hwMinZ || z > hwMaxZ) continue;
+      track.locate(x, z, undefined, loc);
+      const absLat = Math.abs(loc.lateral);
+      if (absLat < loc.halfWidth + 2.7 || absLat > 20) continue;
+      const e = 1.5;
+      const slope = Math.abs(track.heightAt(x + e, z) - track.heightAt(x - e, z)) + Math.abs(track.heightAt(x, z + e) - track.heightAt(x, z - e));
+      if (slope > e * 1.15) continue;
+      const n = fbm2(x * 0.03 + 5, z * 0.03 - 2, 2, (def.seed >> 2) & 0xffff);
+      if (n < 0.34) continue;
+      const y = track.heightAt(x, z) - 0.02;
+      const scale = 0.65 + rng() * 0.95;
+      grassData.push(x, y, z, scale, rng() * 6.28, 0.8 + rng() * 0.4, rng() * 6.28, 1.0);
+      placed++;
+    }
+  }
+
+  const makeSet = (kind: InstanceSet['kind'], data: number[], castShadow: boolean): InstanceSet => ({
+    kind, data: new Float32Array(data), count: data.length / 8, castShadow,
+  });
+  if (pineData.length) instances.push(makeSet('pine', pineData, true));
+  if (birchData.length) instances.push(makeSet('birch', birchData, true));
+  if (rockData.length) instances.push(makeSet('rock', rockData, true));
+  if (grassData.length) instances.push(makeSet('grass', grassData, false));
+
+  // ---------------- Guardrails, walls, fences ----------------
+  const cA = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
+  const sampleAt = (s: number) => {
+    const i = clamp(Math.floor(s), 0, track.samples.length - 2);
+    const f = clamp(s - i, 0, 1);
+    const a = track.samples[i], b = track.samples[i + 1];
+    return {
+      x: lerp(a.x, b.x, f), y: lerp(a.y, b.y, f), z: lerp(a.z, b.z, f),
+      rx: lerp(a.rx, b.rx, f), rz: lerp(a.rz, b.rz, f), fx: lerp(a.fx, b.fx, f), fz: lerp(a.fz, b.fz, f),
+      hw: lerp(a.halfWidth, b.halfWidth, f), bank: lerp(a.bank, b.bank, f),
+    };
+  };
+  const barrierPoint = (s: number, side: -1 | 1, extra: number, lift: number): V3 => {
+    const p = sampleAt(s);
+    const lat = side * (p.hw + extra);
+    return [p.x + p.rx * lat, p.y + lat * Math.tan(p.bank) + lift, p.z + p.rz * lat];
+  };
+
+  for (const span of track.barriers) {
+    const side = span.side;
+    if (span.kind === 'rail') {
+      const col: [number, number, number] = [0.5, 0.53, 0.57];
+      const step = 2.0;
+      for (let s = span.startS; s < span.endS; s += step) {
+        const s2 = Math.min(span.endS, s + step);
+        const segs = Math.max(1, Math.round((s2 - s) / 1.0));
+        for (let k = 0; k < segs; k++) {
+          const sa = s + ((s2 - s) * k) / segs, sb = s + ((s2 - s) * (k + 1)) / segs;
+          const p0 = barrierPoint(sa, side, 0.62, 0.42), p1 = barrierPoint(sb, side, 0.62, 0.42);
+          const p2 = barrierPoint(sa, side, 0.62, 0.76), p3 = barrierPoint(sb, side, 0.62, 0.76);
+          // lateral thickness (toward road / away)
+          const latIn = -side * 0.04;
+          const q0 = sampleAt(sa), q1 = sampleAt(sb);
+          const in0: V3 = [q0.rx * latIn, 0, q0.rz * latIn], in1: V3 = [q1.rx * latIn, 0, q1.rz * latIn];
+          // inward face
+          world.quad([p0[0] + in0[0], p0[1], p0[2] + in0[2]], [p1[0] + in1[0], p1[1], p1[2] + in1[2]], [p3[0] + in1[0], p3[1], p3[2] + in1[2]], [p2[0] + in0[0], p2[1], p2[2] + in0[2]], col, 0.36, 0.82, 0.8);
+          // outward face
+          world.quad([p0[0] - in0[0], p0[1], p0[2] - in0[2]], [p2[0] - in0[0], p2[1], p2[2] - in0[2]], [p3[0] - in1[0], p3[1], p3[2] - in1[2]], [p1[0] - in1[0], p1[1], p1[2] - in1[2]], [col[0] * 0.85, col[1] * 0.85, col[2] * 0.85], 0.42, 0.8, 0.8);
+          // top lip
+          world.quad([p2[0] + in0[0], p2[1], p2[2] + in0[2]], [p3[0] + in1[0], p3[1], p3[2] + in1[2]], [p3[0] - in1[0], p3[1], p3[2] - in1[2]], [p2[0] - in0[0], p2[1], p2[2] - in0[2]], [col[0] * 0.9, col[1] * 0.9, col[2] * 0.9], 0.4, 0.8, 1.0);
+          // dark ridge stripe
+          const p0m = barrierPoint(sa, side, 0.62, 0.56), p1m = barrierPoint(sb, side, 0.62, 0.56);
+          world.quad([p0m[0] + in0[0] * 1.2, p0m[1], p0m[2] + in0[2] * 1.2], [p1m[0] + in1[0] * 1.2, p1m[1], p1m[2] + in1[2] * 1.2], [p1m[0] + in1[0] * 1.2, p1m[1] + 0.08, p1m[2] + in1[2] * 1.2], [p0m[0] + in0[0] * 1.2, p0m[1] + 0.08, p0m[2] + in0[2] * 1.2], [0.26, 0.28, 0.3], 0.4, 0.8, 0.8);
+        }
+        // post
+        const p = barrierPoint(s, side, 0.72, 0);
+        world.box([p[0], p[1] + 0.36, p[2]], 0.1, 0.84, 0.1, [0.34, 0.36, 0.38], { rough: 0.5, metal: 0.7, snow: 0.7 });
+      }
+    } else if (span.kind === 'fence') {
+      const wood: [number, number, number] = [0.25, 0.155, 0.085];
+      const step = 2.4;
+      let prev: { p: V3; inw: V3 } | null = null;
+      for (let s = span.startS; s <= span.endS + 0.01; s += step) {
+        const p = barrierPoint(Math.min(s, span.endS), side, 0.62, 0);
+        const q = sampleAt(s);
+        const postTop = p[1] + 0.95;
+        world.box([p[0], p[1] + 0.475, p[2]], 0.1, 0.98, 0.1, wood, { rough: 0.9, snow: 1 });
+        if (prev) {
+          for (const hgt of [0.45, 0.8]) {
+            const a: V3 = [prev.p[0], prev.p[1] + hgt, prev.p[2]];
+            const b: V3 = [p[0], p[1] + hgt, p[2]];
+            const thick = 0.025;
+            const dx = b[0] - a[0], dz = b[2] - a[2];
+            const l = Math.hypot(dx, dz) || 1;
+            const ox = (-dz / l) * thick, oz = (dx / l) * thick, oy = 0.05;
+            world.quad([a[0] - ox, a[1] - oy, a[2] - oz], [a[0] + ox, a[1] - oy, a[2] + oz], [b[0] + ox, b[1] - oy, b[2] + oz], [b[0] - ox, b[1] - oy, b[2] - oz], wood, 0.9, 0, 1);
+            world.quad([a[0] + ox, a[1] + oy, a[2] + oz], [a[0] - ox, a[1] + oy, a[2] - oz], [b[0] - ox, b[1] + oy, b[2] - oz], [b[0] + ox, b[1] + oy, b[2] + oz], [wood[0] * 1.15, wood[1] * 1.15, wood[2] * 1.15], 0.9, 0, 1);
+          }
+        }
+        prev = { p, inw: [q.rx * -side, 0, q.rz * -side] };
+        void q;
+      }
+    } else {
+      // low stone wall
+      const step = 2.0;
+      for (let s = span.startS; s < span.endS; s += step) {
+        const s2 = Math.min(span.endS, s + step);
+        const a = barrierPoint(s, side, 0.7, 0), b = barrierPoint(s2, side, 0.7, 0);
+        const q0 = sampleAt(s), q1 = sampleAt(s2);
+        const shade = 0.82 + rng() * 0.3;
+        const col: [number, number, number] = [0.3 * shade, 0.29 * shade, 0.27 * shade];
+        const thick = 0.23;
+        const o0: V3 = [q0.rx * thick, 0, q0.rz * thick], o1: V3 = [q1.rx * thick, 0, q1.rz * thick];
+        const h = 0.62 + rng() * 0.1;
+        const a0: V3 = [a[0] - o0[0], a[1], a[2] - o0[2]], a1: V3 = [a[0] + o0[0], a[1], a[2] + o0[2]];
+        const b0: V3 = [b[0] - o1[0], b[1], b[2] - o1[2]], b1: V3 = [b[0] + o1[0], b[1], b[2] + o1[2]];
+        // four faces around a wall segment
+        world.quad([a0[0], a0[1] + h, a0[2]], [a1[0], a1[1] + h, a1[2]], [a1[0], a1[1], a1[2]], [a0[0], a0[1], a0[2]], col, 0.92, 0, 1);
+        world.quad([b0[0], b0[1] + h, b0[2]], [a0[0], a0[1] + h, a0[2]], [a0[0], a0[1], a0[2]], [b0[0], b0[1], b0[2]], [col[0] * 0.9, col[1] * 0.9, col[2] * 0.9], 0.92, 0, 1);
+        world.quad([a1[0], a1[1] + h, a1[2]], [b1[0], b1[1] + h, b1[2]], [b1[0], b1[1], b1[2]], [a1[0], a1[1], a1[2]], [col[0] * 0.85, col[1] * 0.85, col[2] * 0.85], 0.92, 0, 1);
+        world.quad([a0[0], a0[1] + h, a0[2]], [b0[0], b0[1] + h, b0[2]], [b1[0], b1[1] + h, b1[2]], [a1[0], a1[1] + h, a1[2]], [col[0] * 1.12, col[1] * 1.12, col[2] * 1.12], 0.92, 0, 1);
+      }
+    }
+  }
+
+  // ---------------- Snow poles ----------------
+  if (def.id === 'snow') {
+    for (let s = 8; s < track.length - 6; s += 15) {
+      for (const side of [-1, 1] as const) {
+        const p = barrierPoint(s + (side > 0 ? 5 : 0), side, 1.15, 0);
+        const orange: [number, number, number] = [0.95, 0.3, 0.04];
+        world.box([p[0], p[1] + 0.68, p[2]], 0.055, 1.36, 0.055, orange, { rough: 0.6, snow: 0.4 });
+        world.box([p[0], p[1] + 1.22, p[2]], 0.065, 0.2, 0.065, [0.95, 0.92, 0.82], { rough: 0.5, snow: 0.2, emissive: 0.25 });
+      }
+    }
+  }
+
+  // ---------------- Chalets ----------------
+  const addChalet = (pos: V3, yaw: number, w: number, d: number, wallH: number, style: 'alpine' | 'forest' | 'refuge') => {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const tf = (lx: number, ly: number, lz: number): V3 => [pos[0] + lx * cy + lz * sy, pos[1] + ly, pos[2] - lx * sy + lz * cy];
+    const stone: [number, number, number] = style === 'refuge' ? [0.34, 0.34, 0.36] : [0.42, 0.4, 0.37];
+    const wood: [number, number, number] = style === 'refuge' ? [0.18, 0.12, 0.08] : [0.3, 0.18, 0.09];
+    const roofC: [number, number, number] = style === 'alpine' ? [0.2, 0.11, 0.08] : [0.16, 0.16, 0.13];
+    const base = wallH * 0.35;
+    world.box(tf(0, base / 2 - 0.4, 0), w, base + 0.8, d, stone, { yaw, rough: 0.95, snow: 0.6 });
+    world.box(tf(0, base + wallH / 2, 0), w * 0.98, wallH, d * 0.98, wood, { yaw, rough: 0.88, snow: 0.4 });
+    // gable roof: ridge along local Z
+    const eaveY = base + wallH, ridgeY = eaveY + d * 0.34 + 0.5;
+    const oh = 0.65;
+    const xl = -w / 2 - oh, xr = w / 2 + oh, zl = -d / 2 - oh, zr = d / 2 + oh;
+    const ridgeL = tf(0, ridgeY, zl), ridgeR = tf(0, ridgeY, zr);
+    const eaveL0 = tf(xl, eaveY - 0.1, zl), eaveR0 = tf(xr, eaveY - 0.1, zl);
+    const eaveL1 = tf(xl, eaveY - 0.1, zr), eaveR1 = tf(xr, eaveY - 0.1, zr);
+    // Two roof slopes (ridge runs along local Z) + gable triangles.
+    world.quad(eaveL0, eaveL1, ridgeR, ridgeL, roofC, 0.86, 0, 1);
+    world.quad(ridgeL, ridgeR, eaveR1, eaveR0, roofC, 0.86, 0, 1);
+    world.quad(eaveL0, eaveL1, ridgeR, ridgeL, [roofC[0] * 0.7, roofC[1] * 0.7, roofC[2] * 0.7], 0.86, 0, 0);
+    world.quad(ridgeL, ridgeR, eaveR1, eaveR0, [roofC[0] * 0.7, roofC[1] * 0.7, roofC[2] * 0.7], 0.86, 0, 0);
+    // gable triangles
+    const g0 = tf(0, eaveY, d / 2), g1 = tf(-w / 2, eaveY, d / 2), g2 = tf(w / 2, eaveY, d / 2), g3 = tf(0, ridgeY, d / 2);
+    world.tri(g1, g2, g3, wood, 0.88, 0, 0.3); world.tri(g1, g3, g2, wood, 0.88, 0, 0.3);
+    const h0 = tf(-w / 2, eaveY, -d / 2), h1 = tf(w / 2, eaveY, -d / 2), h2 = tf(0, ridgeY, -d / 2);
+    world.tri(h0, h1, h2, wood, 0.88, 0, 0.3); world.tri(h0, h2, h1, wood, 0.88, 0, 0.3);
+    // windows on the two long sides + gable front, glowing warm
+    const winC: [number, number, number] = [2.4, 1.45, 0.55];
+    const nwin = Math.max(2, Math.floor(d / 2.4));
+    for (let i = 0; i < nwin; i++) {
+      const lz = -d / 2 + (i + 0.5) * (d / nwin);
+      const wy = base + wallH * 0.58;
+      for (const sx of [-1, 1]) {
+        const a = tf(sx * (w / 2 + 0.02), wy + 0.38, lz - 0.3), b = tf(sx * (w / 2 + 0.02), wy + 0.38, lz + 0.3);
+        const c = tf(sx * (w / 2 + 0.02), wy - 0.38, lz + 0.3), d2 = tf(sx * (w / 2 + 0.02), wy - 0.38, lz - 0.3);
+        world.quad(a, b, c, d2, winC, 0.3, 0, 0, 0, 1.0);
+        world.quad(b, a, d2, c, winC, 0.3, 0, 0, 0, 1.0);
+      }
+    }
+    // door + attic window on the gable end (+Z local)
+    const dz = d / 2 + 0.025;
+    world.quad(tf(-0.5, eaveY, dz), tf(0.5, eaveY, dz), tf(0.5, base, dz), tf(-0.5, base, dz), [0.1, 0.06, 0.035], 0.8, 0, 0);
+    world.quad(tf(-0.32, ridgeY - 0.6, dz), tf(0.32, ridgeY - 0.6, dz), tf(0.32, ridgeY - 1.25, dz), tf(-0.32, ridgeY - 1.25, dz), winC, 0.3, 0, 0, 0, 1.0);
+    void g0; void h0;
+    // chimney
+    const ch = tf(w * 0.25, ridgeY + 0.25, -d * 0.2);
+    world.box(ch, 0.42, 1.4, 0.42, stone, { yaw, rough: 0.95, snow: 1 });
+  };
+
+  const tryChalet = (sTarget: number, side: -1 | 1, style: 'alpine' | 'forest' | 'refuge', w = 6.4, d = 7.2, wallH = 3.4) => {
+    track.centerAt(clamp(sTarget, 10, track.length - 12), cA);
+    for (const latOff of [16, 21, 27, 12]) {
+      const x = cA.x + cA.rx * side * (cA.halfWidth + latOff), z = cA.z + cA.rz * side * (cA.halfWidth + latOff);
+      if (x < hwMinX || x > hwMaxX || z < hwMinZ || z > hwMaxZ) continue;
+      track.locate(x, z, undefined, loc);
+      if (Math.abs(loc.lateral) < loc.halfWidth + 10) continue;
+      const y = track.heightAt(x, z);
+      // flatten pad visually by sinking base; slope check
+      const e = 3;
+      const slope = Math.abs(track.heightAt(x + e, z) - track.heightAt(x - e, z)) + Math.abs(track.heightAt(x, z + e) - track.heightAt(x, z - e));
+      if (slope > 2.6) continue;
+      const yaw = Math.atan2(cA.fx, cA.fz) + (side > 0 ? Math.PI / 2 : -Math.PI / 2) + Math.PI / 2;
+      addChalet([x, y + 0.1, z], yaw, w, d, wallH, style);
+      occupy(x, z, 6);
+      return true;
+    }
+    return false;
+  };
+  if (def.id === 'alpine') {
+    tryChalet(track.startS + 62, -1, 'alpine');
+    tryChalet(track.finishS - 34, 1, 'alpine', 7.2, 8.4, 3.8);
+    tryChalet(track.finishS - 72, -1, 'alpine', 5.2, 6.2, 3.0);
+  } else if (def.id === 'forest') {
+    tryChalet(track.startS + 55, 1, 'forest', 5.6, 6.6, 3.0);
+    tryChalet(track.finishS - 24, -1, 'forest', 6.0, 7.0, 3.2);
+  } else {
+    tryChalet(track.finishS - 26, 1, 'refuge', 7.4, 8.8, 3.8);
+    tryChalet(track.startS + 66, -1, 'refuge', 5.0, 5.8, 3.0);
+  }
+
+  // ---------------- Gantries + banners ----------------
+  const metal: [number, number, number] = [0.055, 0.06, 0.068];
+  const white: [number, number, number] = [0.82, 0.8, 0.74];
+  const addGantry = (s: number, atlasCell: [number, number, number, number], isFinish: boolean) => {
+    const p = sampleAt(s);
+    const latP = p.hw + 1.15;
+    const xL = p.x - p.rx * latP, zL = p.z - p.rz * latP;
+    const xR = p.x + p.rx * latP, zR = p.z + p.rz * latP;
+    const yG = p.y + latP * 0.0;
+    const baseY = Math.min(track.heightAt(xL, zL), track.heightAt(xR, zR), yG) - 0.25;
+    const top = yG + 6.35;
+    for (const [px, pz] of [[xL, zL], [xR, zR]] as const) {
+      world.box([px, (baseY + top) / 2, pz], 0.32, top - baseY, 0.32, metal, { yaw: 0, rough: 0.45, metal: 0.65, snow: 0.5 });
+      world.box([px, baseY + 0.22, pz], 0.8, 0.44, 0.8, [0.32, 0.33, 0.35], { rough: 0.8, snow: 0.5 });
+    }
+    // truss beams across
+    for (const hy of [top, top - 1.5]) {
+      const c: [number, number, number] = [(xL + xR) / 2, hy, (zL + zR) / 2];
+      const len = Math.hypot(xR - xL, zR - zL);
+      const yaw = Math.atan2(xR - xL, zR - zL) + Math.PI / 2;
+      world.box(c, len + 0.5, 0.2, 0.24, metal, { yaw, rough: 0.45, metal: 0.65, snow: 0.6 });
+    }
+    // truss X braces
+    const steps = Math.floor((latP * 2) / 1.3);
+    for (let i = 0; i < steps; i++) {
+      const t0 = -1 + (i / steps) * 2, t1 = -1 + ((i + 1) / steps) * 2;
+      for (const flip of [0, 1]) {
+        const ta = flip ? t1 : t0, tb = flip ? t0 : t1;
+        const a: V3 = [p.x + p.rx * (latP * ta), top - 1.5, p.z + p.rz * (latP * ta)];
+        const b: V3 = [p.x + p.rx * (latP * tb), top - 0.22, p.z + p.rz * (latP * tb)];
+        // thin slanted strut
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, mz = (a[2] + b[2]) / 2;
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        // approximate with quads along the beam normal
+        const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        const w = 0.035;
+        const ox = (p.rz) * w, oz = (-p.rx) * w;
+        const nx = dy * oz * 0, ny = 0, nz = 0;
+        void nx; void ny; void nz;
+        world.quad([a[0] - ox, a[1] - w * 0.4, a[2] - oz], [a[0] + ox, a[1] + w * 0.4, a[2] + oz], [b[0] + ox, b[1] + w * 0.4, b[2] + oz], [b[0] - ox, b[1] - w * 0.4, b[2] - oz], metal, 0.5, 0.5, 0.3);
+        void mx; void my; void mz; void len; void dx; void dz;
+      }
+    }
+    // Banner panel: textured quad, both directions.
+    const [u0, v0, u1, v1] = atlasCell;
+    const W = p.hw + 0.15;
+    const sOff = 0.16;
+    const yB = top - 1.42, yT = top - 0.12;
+    const fx = p.fx, fz = p.fz;
+    const cx = p.x, cz = p.z;
+    const A: V3 = [cx - p.rx * W - fx * sOff, yB, cz - p.rz * W - fz * sOff];
+    const B: V3 = [cx + p.rx * W - fx * sOff, yB, cz + p.rz * W - fz * sOff];
+    const C: V3 = [cx + p.rx * W - fx * sOff, yT, cz + p.rz * W - fz * sOff];
+    const D: V3 = [cx - p.rx * W - fx * sOff, yT, cz - p.rz * W - fz * sOff];
+    // facing approach (-forward): screen-left is +right (B), so u0 maps to B
+    const nApproach: V3 = [-fx, 0, -fz];
+    banners.quad(A, B, C, D, [u1, v1], [u0, v1], [u0, v0], [u1, v0], nApproach);
+    const A2: V3 = [cx - p.rx * W + fx * sOff, yB, cz - p.rz * W + fz * sOff];
+    const B2: V3 = [cx + p.rx * W + fx * sOff, yB, cz + p.rz * W + fz * sOff];
+    const C2: V3 = [cx + p.rx * W + fx * sOff, yT, cz + p.rz * W + fz * sOff];
+    const D2: V3 = [cx - p.rx * W + fx * sOff, yT, cz - p.rz * W + fz * sOff];
+    // facing back (+forward): screen-left is -right (A2), so u0 maps to A2
+    banners.quad(B2, A2, D2, C2, [u1, v1], [u0, v1], [u0, v0], [u1, v0], [fx, 0, fz]);
+    // starting light pods under the beam on finish/start
+    for (let i = -2; i <= 2; i++) {
+      if (!isFinish && i % 2 !== 0) continue;
+      const lx = cx + p.rx * (i * 0.45), lz = cz + p.rz * (i * 0.45);
+      world.box([lx, top - 1.56, lz], 0.22, 0.11, 0.22, [0.05, 0.05, 0.055], { rough: 0.4, snow: 0 });
+    }
+    // side flags on posts
+    const sponsorOffset = p.hw + 1.9;
+    for (const side of [-1, 1] as const) {
+      for (const ds of [-9, -5.2, 5.2, 9]) {
+        const sx = cx + p.rx * side * sponsorOffset + fx * ds, sz = cz + p.rz * side * sponsorOffset + fz * ds;
+        const sy = track.heightAt(sx, sz);
+        world.box([sx, sy + 1.35, sz], 0.07, 2.7, 0.07, white, { rough: 0.6, snow: 0.3 });
+        // flag facing the road
+        const fw = 0.62, yb = sy + 1.0, yt = sy + 2.6;
+        const fA: V3 = [sx, yb, sz], fB: V3 = [sx + p.rx * fw, yb, sz + p.rz * fw];
+        const fC: V3 = [sx + p.rx * fw, yt, sz + p.rz * fw], fD: V3 = [sx, yt, sz];
+        const cell: [number, number, number, number] = ds < 0 ? [0.5, 0.52, 1.0, 1.0] : [0.0, 0.52, 0.5, 1.0];
+        // Approach side: screen-left is +right (fB). Far side: screen-left is -right (fA).
+        banners.quad(fA, fB, fC, fD, [cell[2], cell[3]], [cell[0], cell[3]], [cell[0], cell[1]], [cell[2], cell[1]]);
+        banners.quad(fB, fA, fD, fC, [cell[2], cell[3]], [cell[0], cell[3]], [cell[0], cell[1]], [cell[2], cell[1]]);
+      }
+    }
+  };
+
+  addGantry(track.startS, [0, 0, 0.5, 0.5], false);
+  addGantry(track.finishS, [0.5, 0, 1.0, 0.5], true);
+
+  // Finish-line checkered arch marker + some hay bales around tight switchbacks.
+  // (Road shader paints the start/finish stripes.)
+
+  const bannerSpec: BannerSpec = 'startLabel' in labels
+    ? { ...labels, sponsors: labels.sponsors ?? SPONSORS[(def.number - 1) % SPONSORS.length] }
+    : { startLabel: labels.start, finishLabel: labels.finish, stageName: labels.stageName, sponsors: SPONSORS[(def.number - 1) % SPONSORS.length], numbers: labels.number };
+
+  const props = world.build();
+  const bannerMesh = banners.build();
+  return {
+    terrain, road, props, banners: bannerMesh, instances, bannerSpec,
+    colliderCount: track.obstacles.length,
+  };
+}
+
+export { mergePropMeshes };

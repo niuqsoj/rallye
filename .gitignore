@@ -1,0 +1,30 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Logs and local editor/OS files
+*.log
+.DS_Store
+.vscode/
+.idea/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Blender scratch/cache
+assets_src/blender/*.blend1
+assets_src/blender/__pycache__/
+
+# Screenshots: track only the curated README gallery and car preview renders.
+# Other captures under shots/ are local verification artifacts.
+shots/*
+!shots/final/
+!shots/models/
+shots/final/*
+!shots/final/*.png
+shots/models/*
+!shots/models/*.png
