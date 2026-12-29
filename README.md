@@ -1,24 +1,45 @@
-# RALLYE — Tarmac & Dirt
+<div align="center">
+
+# 🏁 RALLYE — Tarmac & Dirt
+
+**A complete 3D point-to-point rally game built directly on WebGPU** — raw WebGPU + WGSL + TypeScript, no 3D engine.
 
 [![CI](https://github.com/niuqsoj/rallye/actions/workflows/ci.yml/badge.svg)](https://github.com/niuqsoj/rallye/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![WebGPU](https://img.shields.io/badge/renderer-raw%20WebGPU%20%2B%20WGSL-ff5a1f?style=flat-square)](#graphics)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9%20strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](#project-layout)
+[![Vite](https://img.shields.io/badge/Vite-7-646cff?style=flat-square&logo=vite&logoColor=white)](#play)
+[![Verified](https://img.shields.io/badge/verified-Chrome%20159%20%C2%B7%20RTX%20305%20Ti-2ea44f?style=flat-square)](#verification)
+
+[Play](#play) · [Controls](#controls) · [Stages](#stages) · [Cars](#cars) · [Graphics](#graphics) · [Physics](#physics) · [Verification](#verification) · [Gallery](#screenshot-gallery)
+
+<a href="shots/final/title-fr.png"><img src="shots/final/title-fr.png" alt="RALLYE title screen (French)" width="880" /></a>
+
+</div>
 
 A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU + WGSL + TypeScript, no 3D engine). Three original stages, three original cars, a weighty simcade driving model, a full bilingual (English / Français) interface, time attack with a local best-run ghost, and a three-round championship.
 
-**Status:** complete single-player release, verified December 2026 in real Windows Chrome on an NVIDIA RTX 3050 Ti via WebGPU. See [Verification](#verification) for measurements and the one fullscreen-automation caveat.
+> [!NOTE]
+> **Status:** complete single-player release, verified December 2026 in real Windows Chrome on an NVIDIA RTX 3050 Ti via WebGPU. See [Verification](#verification) for measurements and the one fullscreen-automation caveat.
 
-![RALLYE title](shots/final/title-fr.png)
-
-| | |
-| --- | --- |
-| ![Garage](shots/final/garage-fr.png) | ![Alpine stage](shots/final/race-alpine-ultra.png) |
-| ![Snow stage](shots/final/race-snow-fr.png) | ![Photo mode](shots/final/photo-snow-fr.png) |
+| | | |
+| :--- | :--- | :--- |
+| 🏔️ **3 stages**<br/>Alpine tarmac · Nordic gravel · blue-hour snow | 🚗 **3 cars**<br/>AWD · RWD · FWD, three liveries each | 📷 **3 cameras**<br/>Chase · bonnet · cockpit with a real cabin |
+| 🏆 **Championship**<br/>Three rounds, cumulative time, Club / National / Elite | ⏱️ **Time Attack**<br/>Medals, sector splits, records, saved best-run ghost | 📸 **Photo Mode**<br/>Free camera, FOV, interface toggle, PNG readback |
+| 🌍 **English / Français**<br/>Follows the browser, switchable and persisted | 🖥️ **Raw WebGPU + WGSL**<br/>No 3D engine, no WebGL fallback, no runtime network requests | ⛶ **Fullscreen**<br/>Title-bar toggle, `F` shortcut and Settings row |
 
 **Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) · **License:** [MIT](LICENSE) · **Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
 
-## Play
+---
 
-Requires a desktop browser with **WebGPU** (recent Chrome or Edge) and hardware acceleration enabled. There is no WebGL fallback.
+<a id="play" name="play"></a>
+
+## 🎮 Play
+
+> [!IMPORTANT]
+> Requires a desktop browser with **WebGPU** (recent Chrome or Edge) and hardware acceleration enabled. There is no WebGL fallback.
+
+### Run locally
 
 ```bash
 npm ci                 # reproducible install from package-lock.json (Node 22+)
@@ -33,7 +54,9 @@ npm run serve:auto     # starts at 8092 and takes the next free port if busy
 
 On first launch the UI follows the browser language (French browsers get French, everyone else English). The language can be changed from the title bar (`FR`/`EN` chip) or Settings; the choice is persisted.
 
-### Controls
+<a id="controls" name="controls"></a>
+
+### 🎮 Controls
 
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
@@ -51,13 +74,23 @@ On first launch the UI follows the browser language (French browsers get French,
 
 Keyboard bindings use physical key positions (`event.code`), so WASD layouts work as ZQSD on AZERTY keyboards. In automatic mode, holding the brake at a standstill selects reverse within about 0.2 s, then the brake pedal accelerates in reverse; pressing forward brakes back to near standstill and selects first. In manual mode, shift down from first at a standstill to select reverse, then use throttle.
 
+<a id="photo-mode" name="photo-mode"></a>
+
+### 📸 Photo mode
+
 In **Photo mode**: `WASD` fly, `Q`/`E` down/up, `Shift` boost, drag the mouse to look, mouse wheel zoom/FOV, `H` hide the interface, `Enter` save a PNG, `Esc` return to pause.
 
 Photo-mode PNGs are read back from the actual HDR-composited frame (not a DOM screenshot) and downloaded through the browser.
 
-## What is in the game
+---
 
-### Stages
+<a id="what-is-in-the-game" name="what-is-in-the-game"></a>
+
+## 🗺️ What is in the game
+
+<a id="stages" name="stages"></a>
+
+### 🏔️ Stages
 
 | # | Stage | Surface / mood | Length | Notes |
 | --- | --- | --- | --- | --- |
@@ -65,9 +98,15 @@ Photo-mode PNGs are read back from the actual HDR-composited frame (not a DOM sc
 | 02 | **Forêt des Brumes** / Mistwood Forest | Nordic gravel, misty morning | ~3.8 km | Dense pines and birches, crests and jumps, dust and gravel roost |
 | 03 | **Nuit de Givre** / Frostfall Pass | Blue-hour snow and ice | ~3.3 km | Packed snow, ice patches, wooden fences, snow poles, headlights, snowfall, frozen spray |
 
+| <img src="shots/final/race-alpine-ultra.png" alt="Col de l'Aigle on alpine tarmac at golden hour" width="270" /> | <img src="shots/final/race-forest-fr.png" alt="Forêt des Brumes on Nordic gravel in mist" width="270" /> | <img src="shots/final/race-snow-fr.png" alt="Nuit de Givre on snow at blue hour" width="270" /> |
+| :---: | :---: | :---: |
+| **01 · Col de l'Aigle** — alpine tarmac, golden hour | **02 · Forêt des Brumes** — Nordic gravel, misty morning | **03 · Nuit de Givre** — blue-hour snow and ice |
+
 Every stage is generated deterministically from a curvature/elevation recipe into a continuous centreline with terrain cut/fill, barriers, chalets, gantries, sponsor flags, trees, rocks, grass, snow poles, physics colliders, a heightfield and automatic pacenotes. Worlds are cached in memory after their first load.
 
-### Cars
+<a id="cars" name="cars"></a>
+
+### 🚗 Cars
 
 All three cars are original fictional designs, modelled procedurally in Blender and exported as GLB (separate body, glass, interior, lamps, steering wheel and four independently rotating/steering wheels):
 
@@ -77,9 +116,30 @@ All three cars are original fictional designs, modelled procedurally in Blender 
 | **Nord 73** | RWD classic, 5-speed | 225 hp | 1080 kg | Loose-tail seventies coupé |
 | **Vif S2** | FWD hot hatch, 6-speed | 265 hp | 1050 kg | Light, eager, handbrake-friendly |
 
-Each car has three period-inspired liveries; dirt or snow builds up on the bodywork while driving. The physics chassis origin (`Vehicle.p`) sits at the suspension hardpoints, ~0.52–0.55 m above the road at rest, while the GLBs use a ground-origin model frame: `Vehicle.visualPose()` converts physics poses into that model frame and adds per-wheel visual suspension travel (`rawComp − nominal static compression`), so the body follows heave/pitch/roll and each tyre stays on its contact patch — on the road, in the title/garage (which sits in the road plane) and in ghost playback. The camera and headlights consume the same model-frame pose. Each car carries first-person anchors (`CarDef.views`: driver eye in the cabin, bonnet point ahead of the windscreen base). **Cockpit view** renders the real cabin: the hulls are opened over the cabin in Blender with interior-material inner walls, a real headliner and A/C-pillar trims (no runtime mesh cut); own glass is skipped so the dashboard, gauges, seats and floor are visible, cabin materials get a softened-sun + bounced-light fill, and the steering wheel turns about its tilted column axis (angle derived from the steering-wheel mesh). **Bonnet view** sits just above the hood looking ahead. Both first-person views use a stabilised mount: they turn with the car but never pan with steering input or sway with suspension roll/pitch, and a small driving-load camera shake (scaled by the existing Camera shake setting; zero disables it) adds lateral-g, acceleration and slide feedback.
+| <img src="shots/models/aigle_r4_front.png" alt="Aigle R4 — Blender preview render" width="260" /> | <img src="shots/models/nord_73_front.png" alt="Nord 73 — Blender preview render" width="260" /> | <img src="shots/models/vif_s2_front.png" alt="Vif S2 — Blender preview render" width="260" /> |
+| :---: | :---: | :---: |
+| **Aigle R4** | **Nord 73** | **Vif S2** |
 
-### Modes and progression
+*Blender preview renders — front views above; rear views in [`shots/models/`](shots/models/) (`aigle_r4_rear.png`, `nord_73_rear.png`, `vif_s2_rear.png`).*
+
+Each car has three period-inspired liveries; dirt or snow builds up on the bodywork while driving.
+
+**Model frame & grounding**
+
+- The physics chassis origin (`Vehicle.p`) sits at the suspension hardpoints, ~0.52–0.55 m above the road at rest, while the GLBs use a ground-origin model frame.
+- `Vehicle.visualPose()` converts physics poses into that model frame and adds per-wheel visual suspension travel (`rawComp − nominal static compression`), so the body follows heave/pitch/roll and each tyre stays on its contact patch — on the road, in the title/garage (which sits in the road plane) and in ghost playback.
+- The camera and headlights consume the same model-frame pose.
+
+**First-person views**
+
+- Each car carries first-person anchors (`CarDef.views`: driver eye in the cabin, bonnet point ahead of the windscreen base).
+- **Cockpit view** renders the real cabin: the hulls are opened over the cabin in Blender with interior-material inner walls, a real headliner and A/C-pillar trims (no runtime mesh cut); own glass is skipped so the dashboard, gauges, seats and floor are visible, cabin materials get a softened-sun + bounced-light fill, and the steering wheel turns about its tilted column axis (angle derived from the steering-wheel mesh).
+- **Bonnet view** sits just above the hood looking ahead.
+- Both first-person views use a stabilised mount: they turn with the car but never pan with steering input or sway with suspension roll/pitch, and a small driving-load camera shake (scaled by the existing Camera shake setting; zero disables it) adds lateral-g, acceleration and slide feedback.
+
+<a id="modes-and-progression" name="modes-and-progression"></a>
+
+### 🏆 Modes and progression
 
 - **Championship** — all three stages back-to-back, cumulative time, three rival benchmarks (Club / National / Elite), saved progress between rounds and a **Resume championship** card on the title screen. Final medals are gold / silver / bronze against the cumulative benchmark totals: **Club 12:44, National 11:15, Elite 9:57** (exact seconds in `src/config.ts`).
 - **Time Attack** — any stage and car, medals against stage benchmarks, three sector splits with deltas against your best run, local records, and a locally saved **ghost** of the best run for each stage + car pair (IndexedDB).
@@ -95,7 +155,11 @@ Stage benchmarks (gold / silver / bronze):
 
 **Settings:** language, fullscreen, graphics quality (Low / Balanced / High / Ultra), dynamic resolution, FOV, camera shake, gearbox (automatic / manual sequential), default camera, ghost toggle and three audio volumes. Settings, records and championship progress persist in `localStorage`; ghosts are stored in the `rallye-ghosts` IndexedDB database.
 
-## Graphics (raw WebGPU / WGSL)
+---
+
+<a id="graphics" name="graphics"></a>
+
+## ✨ Graphics (raw WebGPU / WGSL)
 
 - **HDR pipeline:** `rgba16float` colour + normal/roughness buffer + `depth32float`, forward PBR shading (metallic/roughness, clearcoat car paint), procedural atmosphere and analytic sky environment lighting.
 - **Three-cascade cascaded shadow maps:** 2048² per cascade on High, 3072² on Ultra, light-space fitted and texel-snapped, 3×3 PCF comparison sampling with cascade blending; terrain, road, props, trees, rocks and cars cast shadows.
@@ -103,9 +167,9 @@ Stage benchmarks (gold / silver / bronze):
 - **Procedural sky:** zenith/horizon/ground gradient, sun disc and multi-lobe glow, animated fbm cloud deck, atmospheric horizon haze, stars and a violet dusk for the snow stage.
 - **Procedural terrain:** least-squares elevation trend fitted to the stage centreline, multi-octave and ridged relief, cut/fill blended to the heightfield, four-layer texture array (grass, earth, rock, snow) with slope/altitude/noise splatting, snow line, stage palettes and near-field normal detail.
 - **Roads:** spline ribbon with banked cross-section and textured shoulders:
-  - tarmac — aggregate, cracks, wet sheen, ruts and smooth reflective puddles;
-  - gravel — pebbles, compacted wheel tracks and dusty edges;
-  - snow — packed snow, darker compacted wheel tracks, glossy blue ice and bright banks;
+  - **tarmac** — aggregate, cracks, wet sheen, ruts and smooth reflective puddles;
+  - **gravel** — pebbles, compacted wheel tracks and dusty edges;
+  - **snow** — packed snow, darker compacted wheel tracks, glossy blue ice and bright banks;
   - painted checkered start/finish bands.
 - **Vegetation and props:** instanced snow-dusted pines, autumn birches, boulders and wind-animated grass; guardrails, stone walls, wooden fences, snow poles, chalets with emissive windows, lit start/finish gantries and sponsor flags using a runtime-drawn, localised banner atlas.
 - **Particles and weather:** soft billboard pools for gravel roost, dust plumes, snow spray, tyre smoke, wet-road mist, landing bursts and chips; GPU-wrapped snowfall and sunlit dust motes.
@@ -113,7 +177,11 @@ Stage benchmarks (gold / silver / bronze):
 - **Adaptive quality:** four presets plus dynamic internal resolution. A slow window shrinks the scale after two consecutive readings below ~52 fps; three consecutive readings above ~58 fps raise it by 0.05 (within preset bounds). The render targets clamp at ~5.2M internal pixels.
 - **UI:** HTML/CSS overlay (crisp at any DPR) with self-hosted Barlow Condensed / Barlow / IBM Plex Mono fonts, live 3D stage backdrops behind title/garage/results cards, and a full HUD (timer, progress, sector label, co-driver pacenotes, speed/gear/RPM, countdown, finish banner).
 
-## Physics
+---
+
+<a id="physics" name="physics"></a>
+
+## 🏎️ Physics
 
 The vehicle simulation is pure TypeScript (`src/physics.ts`), deterministic at a fixed **120 Hz** tick with two **240 Hz** substeps, independent of rendering, and exercised headlessly by Vitest.
 
@@ -128,11 +196,19 @@ The vehicle simulation is pure TypeScript (`src/physics.ts`), deterministic at a
 
 Automated scenarios in `tests/physics.test.ts` cover acceleration and shifting for all three cars, 100–0 km/h braking distance, eager turn-in with rear slip under mid-corner throttle, constant-steering stability, handbrake rotation, surface grip ordering (≈1.10 g tarmac, ≈0.92 g gravel, ≈0.54 g snow), prompt automatic/manual reverse and forward transition, settling on a real generated stage, and model-frame grounding (model root on the road at rest, every rendered tyre bottom within 8 mm of the flat road while braking and cornering, with per-wheel suspension travel spread; ghost `modelPose` conversion). `tests/autopilot.test.ts` drives all nine stage/car combinations with a pure-pursuit + curvature-braking autopilot (`src/autopilot.ts`, with yaw countersteer, hysteresis slip-throttle control and unstick recovery) and asserts every run: all nine finish (about 198–211 s alpine, 221–233 s forest, 325–345 s snow — snow is deliberately conservative) with no off-road time and one initial reset event.
 
-## Audio
+---
+
+<a id="audio" name="audio"></a>
+
+## 🔊 Audio
 
 Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics + sub oscillator, rpm/load-dependent low-pass, intake/exhaust pulse noise, turbo whistle, tyre/surface noise that changes between tarmac, gravel and snow and rises with slip, wind, gear-shift and blow-off bursts, collision/landing thumps, countdown beeps, finish chime and a quiet generative pad. Audio starts after the first user gesture (browser autoplay policy); master, SFX and music volumes are persisted. Engine and effects are silenced in menus, paused to 18% under the pause overlay, and music ducks during a race.
 
-## Project layout
+---
+
+<a id="project-layout" name="project-layout"></a>
+
+## 🗂️ Project layout
 
 ```
 index.html                 app shell + initial boot screen
@@ -168,9 +244,15 @@ LICENSE                    MIT license
 
 Total car geometry is ~152k triangles across the three GLBs (49–53k each, wheels ~5k each; the Blender cabin pass added the inner hull walls, headliner and pillar trims). `dist/` and `node_modules/` are git-ignored; run a build before serving. The curated PNGs under `shots/final/` and `shots/models/` are tracked so the README gallery renders on GitHub, while other files under `shots/` are ignored. GitHub Actions CI runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests (`.github/workflows/ci.yml`).
 
-## Verification
+---
 
-### Automated tests and build
+<a id="verification" name="verification"></a>
+
+## ✅ Verification
+
+<a id="automated-tests-and-build" name="automated-tests-and-build"></a>
+
+### 🧪 Automated tests and build
 
 - `npm ci` — clean install from the synchronized `package-lock.json` passes; runtime dependencies are only the self-hosted Fontsource packages, with zero production audit findings.
 - `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0). Runs in ~22–25 s locally; the autopilot suite is the slowest.
@@ -178,7 +260,9 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 - **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
 - The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the current cabin/handling pass when the first two were occupied by other projects).
 
-### Real-browser verification
+<a id="real-browser-verification" name="real-browser-verification"></a>
+
+### 🌐 Real-browser verification
 
 Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), following the `chrome-webgpu-verify` workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
 
@@ -201,9 +285,12 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 - model-frame grounding for all three cars in title/garage/chase/Photo Mode, on a banked corner, after reset and for ghost playback; High/Ultra quality with adaptive resolution (59.95 fps avg / 16.9 ms p95 at High and Ultra);
 - ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
 
-**Fullscreen caveat:** the fullscreen button (title bar, pause menu and Settings row), `F` shortcut and state sync are implemented with the standard Fullscreen API, requested only from a user gesture and with rejection/unsupported handling. In the automated bridge Chrome session, `requestFullscreen()` was rejected for lack of a trusted user gesture, so the graceful-failure path (localized toast and Settings error; `fullscreen` stays false) was verified there rather than a real mode change. `document.fullscreenEnabled` is true; entering/exiting from a direct user click or key press in a regular Chrome window still needs a manual confirmation pass.
+> [!WARNING]
+> **Fullscreen caveat:** the fullscreen button (title bar, pause menu and Settings row), `F` shortcut and state sync are implemented with the standard Fullscreen API, requested only from a user gesture and with rejection/unsupported handling. In the automated bridge Chrome session, `requestFullscreen()` was rejected for lack of a trusted user gesture, so the graceful-failure path (localized toast and Settings error; `fullscreen` stays false) was verified there rather than a real mode change. `document.fullscreenEnabled` is true; entering/exiting from a direct user click or key press in a regular Chrome window still needs a manual confirmation pass.
 
-### Measured performance
+<a id="measured-performance" name="measured-performance"></a>
+
+### 📊 Measured performance
 
 Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`. The title, chase and Ultra rows are from the original full pass; the current-build cockpit row was re-measured after the cabin/handling pass.
 
@@ -216,7 +303,9 @@ Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), g
 
 HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/software adapters default to the Balanced preset; dynamic resolution can drop the internal scale to 0.65 (High), 0.6 (Balanced) or 0.5 (Low) while the HUD stays sharp. Because `powerPreference` is ignored on Windows, Chrome must be set to High performance in Windows Graphics settings for the dGPU to be used on hybrid laptops.
 
-### Known limitations and notes
+<a id="known-limitations-and-notes" name="known-limitations-and-notes"></a>
+
+### ⚠️ Known limitations and notes
 
 - WebGPU-only and desktop-first: no WebGL fallback, no touch driving UI, no online multiplayer, and no recorded TV-style replay (the ghost is a sampled transform playback).
 - The GLB car hulls are opened over the cabin in Blender (`cabin_cutter`), with interior-material inner walls, headliner and pillar trims; there is no runtime cockpit cut. Exterior meshes, shadows and Photo Mode always use the full exported hull; in cockpit view only the player's own glass is skipped (and cabin fill/lighting still applies) — the hull mesh is never swapped.
@@ -226,13 +315,27 @@ HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/s
 - Clear `localStorage` and the `rallye-ghosts` IndexedDB database (or use a fresh origin/profile) for a clean first-run state; the bridge Chrome profile may keep previous test records.
 - `npm audit --omit=dev` reports zero production vulnerabilities. `npm audit` still flags dev-only advisories in the Vitest 3.x toolchain (`tinypool`, `@vitest/mocker`); fixing them requires a major Vitest upgrade and is intentionally left out of the release build.
 
-### Screenshot gallery (`shots/final/`)
+---
 
-`title-fr.png`, `title-en.png`, `garage-fr.png`, `race-alpine-ultra.png`, `race-forest-fr.png`, `race-snow-fr.png`, `photo-mode-en.png`, `photo-snow-fr.png`, `pause-en.png`, `results-alpine-fr.png`.
+<a id="screenshot-gallery" name="screenshot-gallery"></a>
 
-All ten were captured from the production build on the real-GPU Chrome session with a fresh profile (`localStorage` + IndexedDB cleared) before the cabin/handling pass: cars sit on the road with tyres in contact in the title, garage, chase and Photo Mode views, and Photo Mode renders the complete exterior car with glass. Exterior appearance after the pass was re-checked in Photo Mode on all three cars and in chase on Aigle (see Real-browser verification); the gallery PNGs themselves were not regenerated. Car authoring previews remain in `shots/models/`.
+## 🖼️ Screenshot gallery
 
-### Test API
+| | |
+| :---: | :---: |
+| <a href="shots/final/title-fr.png"><img src="shots/final/title-fr.png" alt="Title screen in French" width="440" /></a><br/><sub><code>title-fr.png</code> — Title, Français</sub> | <a href="shots/final/title-en.png"><img src="shots/final/title-en.png" alt="Title screen in English" width="440" /></a><br/><sub><code>title-en.png</code> — Title, English</sub> |
+| <a href="shots/final/garage-fr.png"><img src="shots/final/garage-fr.png" alt="Garage screen in French" width="440" /></a><br/><sub><code>garage-fr.png</code> — Garage, Français</sub> | <a href="shots/final/race-alpine-ultra.png"><img src="shots/final/race-alpine-ultra.png" alt="Col de l'Aigle on alpine tarmac at Ultra quality" width="440" /></a><br/><sub><code>race-alpine-ultra.png</code> — Col de l'Aigle, Ultra</sub> |
+| <a href="shots/final/race-forest-fr.png"><img src="shots/final/race-forest-fr.png" alt="Forêt des Brumes on Nordic gravel" width="440" /></a><br/><sub><code>race-forest-fr.png</code> — Forêt des Brumes, Français</sub> | <a href="shots/final/race-snow-fr.png"><img src="shots/final/race-snow-fr.png" alt="Nuit de Givre on snow" width="440" /></a><br/><sub><code>race-snow-fr.png</code> — Nuit de Givre, Français</sub> |
+| <a href="shots/final/photo-mode-en.png"><img src="shots/final/photo-mode-en.png" alt="Photo Mode on the snow stage" width="440" /></a><br/><sub><code>photo-mode-en.png</code> — Photo Mode, snow</sub> | <a href="shots/final/photo-snow-fr.png"><img src="shots/final/photo-snow-fr.png" alt="Photo Mode on the snow stage, French interface" width="440" /></a><br/><sub><code>photo-snow-fr.png</code> — Photo Mode, snow, Français</sub> |
+| <a href="shots/final/pause-en.png"><img src="shots/final/pause-en.png" alt="Pause menu in English" width="440" /></a><br/><sub><code>pause-en.png</code> — Pause, English</sub> | <a href="shots/final/results-alpine-fr.png"><img src="shots/final/results-alpine-fr.png" alt="Results screen for Col de l'Aigle in French" width="440" /></a><br/><sub><code>results-alpine-fr.png</code> — Results, Col de l'Aigle, Français</sub> |
+
+All ten were captured from the production build on the real-GPU Chrome session with a fresh profile (`localStorage` + IndexedDB cleared) before the cabin/handling pass: cars sit on the road with tyres in contact in the title, garage, chase and Photo Mode views, and Photo Mode renders the complete exterior car with glass. Exterior appearance after the pass was re-checked in Photo Mode on all three cars and in chase on Aigle (see [Real-browser verification](#real-browser-verification)); the gallery PNGs themselves were not regenerated. Car authoring previews remain in `shots/models/`.
+
+---
+
+<a id="test-api" name="test-api"></a>
+
+## 🧪 Test API
 
 `window.__rallye` is exposed for automated verification (and `window.__game` for debugging):
 
@@ -256,7 +359,11 @@ __rallye.setSetting(key, value) / __rallye.ui() / __rallye.goTitle()
 
 `state()` is the quickest way to inspect a run: `screen`, `phase`, `elapsed`, `finishTime`, `s`, `speedKmh`, `gear`, `rpm`, `lateral`, `onRoad`, `airborne`, `ghostLoaded`, `ghostSamples`, `results` and `championship` are all included. `capture()` returns `{ dataUrl, size, width, height }` from the rendered LDR texture.
 
-## Credits & notes
+---
+
+<a id="credits-notes" name="credits-notes"></a>
+
+## 🙏 Credits & notes
 
 - Design, code, procedural stages, UI, sound and shaders are original to this project.
 - Cars were authored and rendered in Blender (Cycles/CUDA previews under `shots/models/`) with generator scripts kept in `assets_src/blender/`; `inspect_glb.py` validates the GLB contract and regenerates `public/models/cars.json`.
@@ -265,6 +372,8 @@ __rallye.setSetting(key, value) / __rallye.ui() / __rallye.goTitle()
 - Runtime dependencies are fonts only. Dev dependencies: Vite, TypeScript, Vitest, `@webgpu/types`, `@types/node` and `playwright-core`.
 - Source, issues and CI: [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main` branch, GitHub Actions CI on Node 22).
 
-## License
+<a id="license" name="license"></a>
+
+## 📄 License
 
 MIT — see [`LICENSE`](LICENSE).
