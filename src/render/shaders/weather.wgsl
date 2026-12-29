@@ -33,9 +33,12 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     let ry = rnd(idx, 2.0);
     let rz = rnd(idx, 3.0);
     let speed = 1.2 + rnd(idx, 4.0) * 1.5;
-    let x = (fract(rx + (cam.x + t * 1.35) / area) - 0.5) * area;
-    let z = (fract(rz + (cam.z + t * 0.45) / area) - 0.5) * area;
-    let y = (fract(ry - (t * speed) / height) - 0.42) * height;
+    // World-anchored flakes: the box wraps around the camera, so camera motion
+    // shifts flakes through it in the opposite direction (they stream past faster
+    // the quicker the car drives) while the wind drift stays fixed in world space.
+    let x = (fract(rx + (t * 1.35 - cam.x) / area) - 0.5) * area;
+    let z = (fract(rz + (t * 0.45 - cam.z) / area) - 0.5) * area;
+    let y = (fract(ry - (t * speed + cam.y) / height) - 0.42) * height;
     rel = vec3f(x + sin(t * 0.9 + idx * 1.7) * 0.45, y, z + cos(t * 0.7 + idx) * 0.4);
     size = 0.032 + rnd(idx, 5.0) * 0.042;
     alpha = 0.55 + rnd(idx, 6.0) * 0.35;
@@ -47,9 +50,10 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     let rx = rnd(idx, 11.0);
     let ry = rnd(idx, 12.0);
     let rz = rnd(idx, 13.0);
-    let x = (fract(rx + (cam.x + t * 0.22) / area) - 0.5) * area;
-    let z = (fract(rz + (cam.z - t * 0.12) / area) - 0.5) * area;
-    let y = (fract(ry + t * 0.015) - 0.3) * height;
+    // Dust motes are world-anchored the same way (relative motion = drift - camera velocity).
+    let x = (fract(rx + (t * 0.22 - cam.x) / area) - 0.5) * area;
+    let z = (fract(rz + (-t * 0.12 - cam.z) / area) - 0.5) * area;
+    let y = (fract(ry + (t * 0.015 - cam.y) / height) - 0.3) * height;
     rel = vec3f(x + sin(t * 0.5 + idx * 2.1) * 0.6, y + sin(t * 0.6 + idx) * 0.35, z);
     size = 0.014 + rnd(idx, 14.0) * 0.024;
     alpha = 0.22 + rnd(idx, 15.0) * 0.35;

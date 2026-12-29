@@ -1,6 +1,8 @@
 import { t, getLang } from './i18n';
 import { CARS, CAR_ORDER, STAGES, STAGE_ORDER, QUALITY, formatTime, formatDelta, DIFFICULTY_MEDAL, type CarId, type StageId, type QualityId, type DifficultyId, type ModeId } from './config';
 import type { Game, ResultsData } from './game';
+import type { Track } from './track';
+import type { CarTelemetry } from './types';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const colorCss = (c: [number, number, number]) => `rgb(${Math.round(Math.pow(Math.max(0, c[0]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[1]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[2]), 1 / 2.2) * 255)})`;
@@ -25,6 +27,10 @@ export class GameUI {
   private lastHud: Record<string, string> = {};
   private toastTimer = 0;
   private settingsScroll = 0;
+  private mapCanvas: HTMLCanvasElement | null = null;
+  private mapBg: HTMLCanvasElement | null = null;
+  private mapGeom: { track: Track; w: number; h: number; dpr: number; scale: number; ox: number; oz: number } | null = null;
+  private mapCtx: CanvasRenderingContext2D | null = null;
 
   constructor(game: Game) {
     this.game = game;
@@ -39,8 +45,9 @@ export class GameUI {
       finish: $('#hud-finish'), noteNum: $('#hud-note-num'), noteDir: $('#hud-note-dir'), noteMod: $('#hud-note-mod'), noteDist: $('#hud-note-dist'),
       noteNext: $('#hud-note-next'), noteLabel: $('#hud-note-label'), speed: $('#hud-speed'), gear: $('#hud-gear'), rpm: $('#hud-rpm-fill'),
       mode: $('#hud-mode-chip'), stageName: $('#hud-stage-name'), stageMeta: $('#hud-stage-meta'), stageNum: $('#hud-stage-num'), drive: $('#hud-drive'),
-      hint: $('#hud-hint'), toasts: $('#toast'),
+      hint: $('#hud-hint'), toasts: $('#toast'), mapDist: $('#hud-map-dist'),
     };
+    this.mapCanvas = $('#hud-map-canvas') as HTMLCanvasElement;
   }
 
   private buildShell() {
@@ -55,10 +62,16 @@ export class GameUI {
             <div class="hud-stage"><span class="hud-stagenum" id="hud-stage-num">01</span><div><b id="hud-stage-name">Col de l'Aigle</b><small id="hud-stage-meta">Tarmac</small></div></div>
             <div class="timer-row"><span class="timer-main" id="hud-time">00:00.00</span><span class="timer-delta" id="hud-delta"></span></div>
           </div>
-          <div class="hud-progress panel-glass">
-            <div class="prog-head"><span id="hud-prog-name">Col de l'Aigle</span><span id="hud-pct">0%</span></div>
-            <div class="prog-bar"><div class="prog-fill" id="hud-fill"></div><div class="prog-dot" id="hud-dot"></div><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div>
-            <div class="prog-meta"><span id="hud-split-label"></span><span id="hud-lights"></span></div>
+          <div class="hud-right">
+            <div class="hud-progress panel-glass">
+              <div class="prog-head"><span id="hud-prog-name">Col de l'Aigle</span><span id="hud-pct">0%</span></div>
+              <div class="prog-bar"><div class="prog-fill" id="hud-fill"></div><div class="prog-dot" id="hud-dot"></div><i style="left:25%"></i><i style="left:50%"></i><i style="left:75%"></i></div>
+              <div class="prog-meta"><span id="hud-split-label"></span><span id="hud-lights"></span></div>
+            </div>
+            <div class="hud-map panel-glass" id="hud-map">
+              <div class="map-head"><span id="hud-map-label">MAP</span><span id="hud-map-dist">0.0 km</span></div>
+              <canvas id="hud-map-canvas" role="img" aria-label="Stage map"></canvas>
+            </div>
           </div>
         </div>
         <div class="hud-center">
@@ -344,6 +357,97 @@ export class GameUI {
   }
 
   // ------------------------------------------------------------------ HUD
+  private resetMap() {
+    this.mapBg = null; this.mapGeom = null; this.mapCtx = null;
+  }
+
+  /** Render the static stage outline (once per stage/size) into an offscreen canvas. */
+  private buildMap(track: Track, canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.round(rect.width), h = Math.round(rect.height);
+    if (w < 8 || h < 8) return null;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    }
+    const ss = track.samples;
+    const i0 = Math.max(0, Math.floor(track.startS) - 6);
+    const i1 = Math.min(ss.length - 1, Math.ceil(track.finishS) + 6);
+    const step = Math.max(1, Math.floor((i1 - i0) / 520));
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = i0; i <= i1; i += step) {
+      const p = ss[i];
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+    }
+    const pad = 11;
+    const scale = Math.min((w - pad * 2) / Math.max(1e-3, maxX - minX), (h - pad * 2) / Math.max(1e-3, maxZ - minZ));
+    const ox = (w - (maxX - minX) * scale) / 2 - minX * scale;
+    const oz = (h - (maxZ - minZ) * scale) / 2 - minZ * scale;
+    const bg = document.createElement('canvas');
+    bg.width = canvas.width; bg.height = canvas.height;
+    const b = bg.getContext('2d');
+    if (!b) return null;
+    b.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Route outline: dark halo + paper line.
+    const path = new Path2D();
+    for (let i = i0; i <= i1; i += step) {
+      const p = ss[i]; const px = ox + p.x * scale, py = oz + p.z * scale;
+      if (i === i0) path.moveTo(px, py); else path.lineTo(px, py);
+    }
+    const pe = ss[i1]; path.lineTo(ox + pe.x * scale, oz + pe.z * scale);
+    b.lineJoin = 'round'; b.lineCap = 'round';
+    b.strokeStyle = 'rgba(9, 12, 10, .92)'; b.lineWidth = 5.2; b.stroke(path);
+    b.strokeStyle = 'rgba(244, 239, 227, .92)'; b.lineWidth = 2.4; b.stroke(path);
+    // Start ring.
+    const sp = ss[Math.max(0, Math.min(ss.length - 1, Math.round(track.startS)))];
+    const spx = ox + sp.x * scale, spy = oz + sp.z * scale;
+    b.beginPath(); b.arc(spx, spy, 3.2, 0, Math.PI * 2);
+    b.fillStyle = '#0b0e0c'; b.fill(); b.lineWidth = 1.6; b.strokeStyle = 'rgba(244, 239, 227, .95)'; b.stroke();
+    // Finish marker: accent diamond.
+    const fp = ss[Math.max(0, Math.min(ss.length - 1, Math.round(track.finishS)))];
+    const fpx = ox + fp.x * scale, fpy = oz + fp.z * scale;
+    b.save(); b.translate(fpx, fpy); b.rotate(Math.PI / 4);
+    b.fillStyle = '#ff5a1f'; b.strokeStyle = '#0b0e0c'; b.lineWidth = 1.5;
+    b.fillRect(-3.6, -3.6, 7.2, 7.2); b.strokeRect(-3.6, -3.6, 7.2, 7.2); b.restore();
+    this.mapBg = bg;
+    this.mapGeom = { track, w, h, dpr, scale, ox, oz };
+    this.mapCtx = ctx;
+    return ctx;
+  }
+
+  /** Composite the cached route with the live car marker (position + heading). */
+  private updateMap(tel: CarTelemetry) {
+    const canvas = this.mapCanvas, track = this.game.track;
+    if (!canvas || !track) return;
+    const rect = canvas.getBoundingClientRect();
+    if (this.mapGeom && (this.mapGeom.track !== track || Math.round(rect.width) !== this.mapGeom.w || Math.round(rect.height) !== this.mapGeom.h)) this.resetMap();
+    let ctx = this.mapCtx;
+    if (!ctx || !this.mapBg || !this.mapGeom) {
+      this.resetMap();
+      ctx = this.buildMap(track, canvas);
+      if (!ctx || !this.mapBg || !this.mapGeom) return;
+    }
+    const geom = this.mapGeom;
+    const ss = track.samples;
+    const si = Math.max(0, Math.min(ss.length - 1, Math.round(tel.s)));
+    const sp = ss[si];
+    const cx = sp.x + sp.rx * tel.lateral, cz = sp.z + sp.rz * tel.lateral;
+    const px = geom.ox + cx * geom.scale, py = geom.oz + cz * geom.scale;
+    const ang = Math.atan2(sp.fz, sp.fx);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(this.mapBg, 0, 0);
+    ctx.setTransform(geom.dpr, 0, 0, geom.dpr, 0, 0);
+    ctx.beginPath(); ctx.arc(px, py, 8.5, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255, 90, 31, .22)'; ctx.fill();
+    ctx.save(); ctx.translate(px, py); ctx.rotate(ang);
+    ctx.beginPath(); ctx.moveTo(7.2, 0); ctx.lineTo(-4.6, 4.4); ctx.lineTo(-2.4, 0); ctx.lineTo(-4.6, -4.4); ctx.closePath();
+    ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#0b0e0c'; ctx.lineWidth = 1.4; ctx.lineJoin = 'round';
+    ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+
   renderHudStructure() {
     const g = this.game;
     if (!g.track) return;
@@ -357,6 +461,9 @@ export class GameUI {
     $('#hud-gear-label').textContent = t('hud.gear').toUpperCase();
     this.setText('drive', t('garage.drive.' + CARS[g.selection.car].drive).toUpperCase());
     this.setText('hint', g.input.gamepadConnected ? 'Y · camera · Start · pause' : t('hud.cameraPause'));
+    $('#hud-map-label').textContent = t('hud.map').toUpperCase();
+    this.mapCanvas?.setAttribute('aria-label', t('hud.mapAria'));
+    this.resetMap();
     this.lastHud = {};
   }
 
@@ -383,6 +490,9 @@ export class GameUI {
     const nextFrac = g.race.splitIndex < 3 ? [0.25, 0.5, 0.75][g.race.splitIndex] : 1;
     this.setText('splitLabel', g.race.splitIndex < 3 ? `${t('results.sector', { n: g.race.splitIndex + 1 })} · ${Math.round(nextFrac * 100)}%` : t('hud.finish'));
     this.setText('lights', def.env.headlights ? `● ${t('hud.lights')}` : '');
+    // minimap + distance to finish
+    this.setText('mapDist', `${Math.max(0, (g.track.finishS - tel.s) / 1000).toFixed(1)} km`);
+    this.updateMap(tel);
     // speedo
     const kmh = Math.max(0, Math.round(tel.speed * 3.6));
     this.setText('speed', String(kmh));
@@ -461,6 +571,7 @@ export class GameUI {
           <button class="btn" data-action="toggle-fullscreen">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button>
           <button class="btn danger" data-action="quit-race">${esc(t('pause.quit'))}</button>
         </div>
+        <p class="pause-hint pause-keys">${esc(t('pause.keyHint'))}</p>
         <p class="pause-hint">${esc(t('pause.controls'))}</p>
       </div>`;
   }

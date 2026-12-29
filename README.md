@@ -79,6 +79,10 @@ On first launch the UI follows the browser language (French browsers get French,
 
 Keyboard bindings use physical key positions (`event.code`), so WASD layouts work as ZQSD on AZERTY keyboards. In automatic mode, holding the brake at a standstill selects reverse within about 0.2 s, then the brake pedal accelerates in reverse; pressing forward brakes back to near standstill and selects first. In manual mode, shift down from first at a standstill to select reverse, then use throttle.
 
+Outside active driving, `Esc` steps back: it closes Settings, leaves Photo mode back to the pause menu, and returns from the pause menu, garage or results screen to the main menu. In the pause menu, `P` (or gamepad Start) resumes driving and `Esc` quits to the main menu.
+
+The race HUD includes a **stage map** below the stage-progress bar: the full route outline with a start ring and finish diamond, a live arrow for the car's position and heading, and the remaining distance in kilometres.
+
 <a id="photo-mode" name="photo-mode"></a>
 
 ### 📸 Photo mode
@@ -140,7 +144,8 @@ Each car has three period-inspired liveries; dirt or snow builds up on the bodyw
 - Each car carries first-person anchors (`CarDef.views`: driver eye in the cabin, bonnet point ahead of the windscreen base).
 - **Cockpit view** renders the real cabin: the hulls are opened over the cabin in Blender with interior-material inner walls, a real headliner and A/C-pillar trims (no runtime mesh cut); own glass is skipped so the dashboard, gauges, seats and floor are visible, cabin materials get a softened-sun + bounced-light fill, and the steering wheel turns about its tilted column axis (angle derived from the steering-wheel mesh).
 - **Bonnet view** sits just above the hood looking ahead.
-- Both first-person views use a stabilised mount: they turn with the car but never pan with steering input or sway with suspension roll/pitch, and a small driving-load camera shake (scaled by the existing Camera shake setting; zero disables it) adds lateral-g, acceleration and slide feedback.
+- **Interior rear-view mirror** — `views.mirror` anchors the glass centre at the centreline under the windscreen header on each car. While driving in cockpit view the renderer draws a rounded dark bezel, stem and mirror glass; a dedicated rear-facing camera at the mirror (26° vertical FOV, 650 m far) renders the scene behind into a fixed 512×144 HDR target (own car hidden, ghost and weather visible, shadows off) and the glass samples it horizontally flipped like a real mirror. Chase, bonnet and Photo mode never show the mirror, and the exterior door mirrors remain static.
+- Both first-person views and the mirror use a stabilised mount: the view turns with the car but never pans with steering input or sways with suspension roll/pitch, and a small driving-load camera shake (scaled by the existing Camera shake setting; zero disables it) adds lateral-g, acceleration and slide feedback.
 
 <a id="modes-and-progression" name="modes-and-progression"></a>
 
@@ -177,10 +182,10 @@ Stage benchmarks (gold / silver / bronze):
   - **snow** — packed snow, darker compacted wheel tracks, glossy blue ice and bright banks;
   - painted checkered start/finish bands.
 - **Vegetation and props:** instanced snow-dusted pines, autumn birches, boulders and wind-animated grass; guardrails, stone walls, wooden fences, snow poles, chalets with emissive windows, lit start/finish gantries and sponsor flags using a runtime-drawn, localised banner atlas.
-- **Particles and weather:** soft billboard pools for gravel roost, dust plumes, snow spray, tyre smoke, wet-road mist, landing bursts and chips; GPU-wrapped snowfall and sunlit dust motes.
+- **Particles and weather:** soft billboard pools for gravel roost, dust plumes, snow spray, tyre smoke, wet-road mist, landing bursts and chips; world-anchored snowfall and sunlit dust motes wrapped around the camera, so flakes and motes stream past opposite to the car's motion (relative velocity = wind drift − camera velocity) and fly past faster the quicker the car drives.
 - **Post-processing:** soft-threshold bloom (four-level downsample/upsample chain), SSR composite, ACES tonemap, gamma, saturation/contrast/warmth grading, cool shadow tint, vignette, speed-based radial blur, film grain and a final FXAA pass.
 - **Adaptive quality:** four presets plus dynamic internal resolution. A slow window shrinks the scale after two consecutive readings below ~52 fps; three consecutive readings above ~58 fps raise it by 0.05 (within preset bounds). The render targets clamp at ~5.2M internal pixels.
-- **UI:** HTML/CSS overlay (crisp at any DPR) with self-hosted Barlow Condensed / Barlow / IBM Plex Mono fonts, live 3D stage backdrops behind title/garage/results cards, and a full HUD (timer, progress, sector label, co-driver pacenotes, speed/gear/RPM, countdown, finish banner).
+- **UI:** HTML/CSS overlay (crisp at any DPR) with self-hosted Barlow Condensed / Barlow / IBM Plex Mono fonts, live 3D stage backdrops behind title/garage/results cards, and a full HUD (timer, progress, sector label, stage minimap with route outline, start/finish markers, live car position/heading and remaining kilometres, co-driver pacenotes, speed/gear/RPM, countdown, finish banner).
 
 ---
 
@@ -219,7 +224,7 @@ Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics
 index.html                 app shell + initial boot screen
 src/main.ts                boot sequence, car/asset loading, fatal-error UI
 src/game.ts                game state machine, race loop, ghost/records, photo mode, test API
-src/ui.ts / src/style.css  DOM UI, HUD, menus, settings, results, localisation rendering
+src/ui.ts / src/style.css  DOM UI, HUD, stage minimap, menus, settings, results, localisation rendering
 src/i18n.ts                complete English / French dictionary
 src/storage.ts             settings, records, championship, IndexedDB ghosts
 src/input.ts               keyboard + gamepad mapping, photo controls
@@ -230,9 +235,9 @@ src/world.ts / src/geometry.ts  terrain/road meshes, procedural trees/rocks/gras
 src/physics.ts             vehicle dynamics
 src/autopilot.ts           verification/demo driver with unstick recovery
 src/render/renderer.ts     WebGPU device, layouts, pipelines, passes, readback, adaptive-resolution target manager
-src/render/camera.ts       chase / bonnet / cockpit rig, stabilised first-person mount, dynamic shake
+src/render/camera.ts       chase / bonnet / cockpit rig, stabilised first-person mount, dynamic shake, rear-view mirror camera
 src/render/particles.ts    particle pool
-src/render/shaders/*.wgsl  WGSL modules (common, sky, terrain, road, prop, car, particles, weather, shadow, SSR, bloom, composite, FXAA)
+src/render/shaders/*.wgsl  WGSL modules (common, sky, terrain, road, prop, car, mirror, particles, weather, shadow, SSR, bloom, composite, FXAA)
 src/gpu/textures.ts        procedural texture layers, mip generation, banner atlas drawing
 src/gpu/gltf.ts            minimal GLB parser/loader + procedural fallback car
 public/models/*.glb        original Blender-authored cars (+ cars.json contract metadata)
@@ -261,8 +266,8 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### 🧪 Automated tests and build
 
 - `npm ci` — clean install from the synchronized `package-lock.json` passes; runtime dependencies are only the self-hosted Fontsource packages, with zero production audit findings.
-- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0). Runs in ~22–25 s locally; the autopilot suite is the slowest.
-- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~278 KB JS / 91 KB gzip, ~56 KB CSS / 9.8 KB gzip).
+- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera). Runs in ~22–25 s locally; the autopilot suite is the slowest.
+- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~290 KB JS / 94 KB gzip, ~56.6 KB CSS / 9.9 KB gzip).
 - **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
 - **GitHub Pages** (`.github/workflows/pages.yml`) runs tests + build and deploys `dist/` on every push to `main` (first deploy run `52605432159`). The live site [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/) was checked in real Windows Chrome 159 (NVIDIA Ampere, `software: false`): the title screen went live (`window.__rallye.ready`), all requests returned 200 from the `/rallye/` subpath (JS/CSS, fonts, the three `models/*.glb`), and the only console message was the known `powerPreference` warning.
 - The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the current cabin/handling pass when the first two were occupied by other projects).
@@ -272,6 +277,14 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### 🌐 Real-browser verification
 
 Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), following the `chrome-webgpu-verify` workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
+
+**Issues #1–#4 pass (current build, served at `http://localhost:8123/`):**
+
+- **Snow direction (#1):** `weather.wgsl` wraps flakes and dust motes around the camera with the camera position subtracted, so relative motion equals wind drift minus camera velocity. At 28 m/s along the drift axis the old `+cam` form gave +29.35 m/s forward relative motion; the fixed form gives −26.65 m/s (flakes stream backwards past the car, faster the quicker it drives). Snow-stage cockpit/chase screenshots show the corrected snowfall with no shader or validation errors.
+- **Esc back navigation (#2):** verified in real Chrome with keyboard events: `Esc` in a race pauses, a second `Esc` returns to the title (`screen: 'title'`, `paused: false`), `P` resumes from pause; `Esc` exits the garage and results screens to the title; Settings closes on `Esc`, Photo Mode returns to pause on `Esc`. The pause card shows the new `P · resume — Esc · main menu` / `P · reprendre — Échap · menu principal` hint.
+- **Interior rear-view mirror (#3):** verified in cockpit view on all three cars (Aigle on alpine, Nord on snow at 16:10 and 4:3, Vif on forest at 4:3): rounded dark bezel, stem and live flipped rear view with no clipping or occlusion. Photo Mode entered from a cockpit session renders the exterior car with no mirror overlay, and chase/bonnet views never draw it. `camera.test.ts` now also asserts the `views.mirror` anchors and `buildMirrorCamera` (rear-facing, slightly downward).
+- **Stage minimap (#4):** the HUD map panel renders the cached route outline with start ring, finish diamond and live car arrow; the canvas changes as the car advances (`simulate(6)`), the remaining-km text decreases, and the header/ARIA label switch between `CARTE` / `STAGE MAP` and their French/English descriptions. It hides with the HUD in Photo Mode.
+- **Performance with the mirror pass:** cockpit, alpine, autopilot, High, window foreground, 8 s (480 frames): **59.95 fps avg / 16.9 ms p95**, 2003×1128 internal (`1602×902` viewport at 1.25 DPR), renderScale 1.0, `adaptiveSteps: []`; adapter `nvidia` / `ampere`, `software: false`. Console messages: only the known `powerPreference` warning.
 
 **Current build — cabin / handling pass (served at `http://localhost:8117/`):**
 
@@ -316,7 +329,7 @@ HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/s
 
 - WebGPU-only and desktop-first: no WebGL fallback, no touch driving UI, no online multiplayer, and no recorded TV-style replay (the ghost is a sampled transform playback).
 - The GLB car hulls are opened over the cabin in Blender (`cabin_cutter`), with interior-material inner walls, headliner and pillar trims; there is no runtime cockpit cut. Exterior meshes, shadows and Photo Mode always use the full exported hull; in cockpit view only the player's own glass is skipped (and cabin fill/lighting still applies) — the hull mesh is never swapped.
-- Cockpit and bonnet views are verified from the driver seat on all three cars; a movable rear-view mirror or head-look camera is not implemented.
+- Cockpit and bonnet views are verified from the driver seat on all three cars; the interior rear-view mirror is live in cockpit view but fixed (it cannot be adjusted), the exterior door mirrors are static geometry, and a head-look camera is not implemented.
 - Cars, liveries, sponsors, stages and sound are original and fictional; no real manufacturers or brands are represented.
 - The test API `start({ ghost })` mutates the in-memory `settings.ghost` value for that session; the Settings UI persists it to `localStorage`.
 - Clear `localStorage` and the `rallye-ghosts` IndexedDB database (or use a fresh origin/profile) for a clean first-run state; the bridge Chrome profile may keep previous test records.

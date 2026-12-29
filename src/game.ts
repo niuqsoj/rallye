@@ -657,7 +657,9 @@ export class Game {
     }
     if (this.screen === 'race') {
       if (this.paused) {
-        if (input.consume('Escape') || input.consume('KeyP') || input.consume('GamepadPause')) this.setPaused(false);
+        // Esc backs out of the pause menu to the main menu; P / Start resume driving.
+        if (input.consume('Escape')) { this.quitToTitle(); return; }
+        if (input.consume('KeyP') || input.consume('GamepadPause')) this.setPaused(false);
         return;
       }
       if (input.consume('Escape') || input.consume('KeyP') || input.consume('GamepadPause')) { this.setPaused(true); return; }
@@ -671,6 +673,8 @@ export class Game {
       if (this.race.phase !== 'countdown' && (input.consume('KeyR') || input.consume('GamepadReset'))) this.resetVehicle();
     } else if (this.screen === 'title' || this.screen === 'garage' || this.screen === 'results') {
       if (input.consume('KeyM')) this.toggleMute();
+      // Esc backs out of the garage and results screens to the main menu.
+      if (this.screen !== 'title' && input.consume('Escape')) { this.goTitle(); return; }
     }
   }
 
@@ -1160,6 +1164,7 @@ export class Game {
     let dirt = 0.12, speedNorm = 0, braking = 0, stageTime = 0, snow = env.snowfall * q.weatherMul, dust = env.dustMotes * q.weatherMul, noBlur = false;
     const carId = this.selection.car;
     const livery = CARS[carId].liveries[this.selection.livery] ?? CARS[carId].liveries[0];
+    const views = CARS[carId].views;
     const isRace = this.screen === 'race' && !!this.vehicle;
 
     if (this.photo.active) {
@@ -1197,6 +1202,7 @@ export class Game {
     }
 
     const snowLineY = def.id === 'alpine' ? tr.bounds.maxY + 120 : 9999;
+    const interiorView = isRace && !this.photo.active && this.cam.mode === 'cockpit';
     const frame: RenderFrame = {
       camera, aspect, env, stage: def, snowLineY,
       time: this.photo.active ? this.photo.frozenTime : this.timeAbs,
@@ -1204,7 +1210,8 @@ export class Game {
       car: player, ghost, dirt, speedNorm: noBlur && this.photo.active ? 0 : speedNorm, braking,
       headlights: env.headlights && (this.screen === 'race' || this.screen === 'title' || this.screen === 'garage'),
       lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, noSpeedBlur: noBlur,
-      interiorView: isRace && !this.photo.active && this.cam.mode === 'cockpit',
+      interiorView,
+      mirror: interiorView ? { anchor: views.mirror, eye: views.eye } : null,
     };
     this.renderer.render(frame);
   }

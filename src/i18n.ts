@@ -146,6 +146,8 @@ const D: Record<string, Entry> = {
   'hud.auto': { en: 'AUTO', fr: 'AUTO' },
   'hud.manual': { en: 'MANUAL', fr: 'MANUELLE' },
   'hud.lights': { en: 'Lights', fr: 'Phares' },
+  'hud.map': { en: 'Stage map', fr: 'Carte' },
+  'hud.mapAria': { en: 'Stage map with the car’s current position', fr: 'Carte de la spéciale avec la position actuelle de la voiture' },
   'hud.phase1': { en: 'Launch', fr: 'Élan' },
   'hud.phase2': { en: 'Climb', fr: 'Ascension' },
   'hud.phase3': { en: 'Descent', fr: 'Descente' },
@@ -165,6 +167,7 @@ const D: Record<string, Entry> = {
   'pause.settings': { en: 'Settings', fr: 'Réglages' },
   'pause.fullscreen': { en: 'Fullscreen', fr: 'Plein écran' },
   'pause.quit': { en: 'Quit to menu', fr: 'Retour au menu' },
+  'pause.keyHint': { en: 'P · resume — Esc · main menu', fr: 'P · reprendre — Échap · menu principal' },
   'pause.controls': { en: 'W/S throttle & brake · A/D steer · Space handbrake · C camera · R reset', fr: 'Z/S accélérer & freiner · Q/D diriger · Espace frein à main · C caméra · R recaler' },
 
   // ---- Photo ----

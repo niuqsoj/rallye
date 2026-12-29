@@ -1,5 +1,6 @@
 import {
-  m4identity, m4mul, m4ortho, m4lookAt, m4fromRT, quatFromAxisAngle, quatMul, v3norm, v3add, v3mul, type V3, type Mat4, type Quat,
+  m4identity, m4mul, m4ortho, m4lookAt, m4fromRT, m4basis, quatFromAxisAngle, quatMul, quatRotate,
+  v3norm, v3add, v3mul, v3sub, v3cross, v3dot, type V3, type Mat4, type Quat,
 } from '../math';
 import type { EnvDef, LiveryDef, QualityDef, StageDef } from '../config';
 import type { CarModel, CarPart, CarMatKind } from '../gpu/gltf';
@@ -8,7 +9,7 @@ import { makePineMesh, makeBirchMesh, makeRockMesh, makeGrassMesh } from '../wor
 import {
   makeTerrainLayers, makeRoadLayers, makeBannerData, uploadTexture, uploadTextureArray, type UploadedTexture,
 } from '../gpu/textures';
-import type { CameraState } from './camera';
+import { buildMirrorCamera, type CameraState } from './camera';
 import type { ParticleSystem } from './particles';
 
 import commonWgsl from './shaders/common.wgsl?raw';
@@ -20,6 +21,7 @@ import propWgsl from './shaders/prop.wgsl?raw';
 import propShadowWgsl from './shaders/prop_shadow.wgsl?raw';
 import shadowWgsl from './shaders/shadow.wgsl?raw';
 import carWgsl from './shaders/car.wgsl?raw';
+import mirrorWgsl from './shaders/mirror.wgsl?raw';
 import carShadowWgsl from './shaders/car_shadow.wgsl?raw';
 import particleWgsl from './shaders/particle.wgsl?raw';
 import weatherWgsl from './shaders/weather.wgsl?raw';
@@ -72,6 +74,8 @@ export interface RenderFrame {
   noSpeedBlur?: boolean;
   /** True while the player camera is inside the cabin (cockpit view, not Photo Mode): hides own glass, enables cabin fill/headliner shading. */
   interiorView?: boolean;
+  /** Interior rear-view mirror anchors (model space); set only while rendering the cockpit view. */
+  mirror?: { anchor: V3; eye: V3 } | null;
 }
 
 export interface RendererInfo {
@@ -84,6 +88,13 @@ const FRAME_FLOATS = 256;
 const MAX_SLOTS = 900;
 const SLOT_FLOATS = 64;
 const FRAME_BYTES = FRAME_FLOATS * 4;
+const MIRROR_W = 512;
+const MIRROR_H = 144;
+const MIRROR_ASPECT = MIRROR_W / MIRROR_H;
+const MIRROR_GLASS_W = 0.19;
+const MIRROR_GLASS_H = 0.054;
+const MIRROR_BEZEL_W = 0.204;
+const MIRROR_BEZEL_H = 0.068;
 
 interface GPUMesh { vb: GPUBuffer; ib: GPUBuffer; indexCount: number; }
 interface GPUInstances { vb: GPUBuffer; count: number; }
@@ -100,6 +111,20 @@ interface CarDrawState { opaque: Draw[]; glass: Draw[]; ghost: Draw[]; partKinds
 const TYPE_ID: Record<string, number> = { alpine: 0, forest: 1, snow: 2 };
 
 function alignUp(v: number, a: number) { return Math.ceil(v / a) * a; }
+
+/** Flat quad mesh (layoutStatic32: pos3, normal3, uv2) in mirror-local space, +Z facing the driver. */
+function makeMirrorQuad(w: number, h: number, z: number, bottom?: number, top?: number): { vertices: Float32Array; indices: Uint32Array } {
+  const hw = w / 2;
+  const yb = bottom ?? -h / 2;
+  const yt = top ?? h / 2;
+  const vertices = new Float32Array([
+    -hw, yb, z, 0, 0, 1, 0, 1,
+     hw, yb, z, 0, 0, 1, 1, 1,
+     hw, yt, z, 0, 0, 1, 1, 0,
+    -hw, yt, z, 0, 0, 1, 0, 0,
+  ]);
+  return { vertices, indices: new Uint32Array([0, 1, 2, 0, 2, 3]) };
+}
 
 function computeCascades(cam: CameraState, sunDirIn: V3, cascadeCount: number, res: number, aspect: number) {
   const sun = v3norm(sunDirIn);
@@ -166,6 +191,7 @@ export class Renderer {
 
   // base resources
   private frameBuffer!: GPUBuffer;
+  private mirrorFrameBuffer!: GPUBuffer;
   private objectBuffer!: GPUBuffer;
   private objectData = new Float32Array(MAX_SLOTS * SLOT_FLOATS);
   private slotCount = 0;
@@ -189,6 +215,7 @@ export class Renderer {
   private bg0Shadow: GPUBindGroup[] = [];
   private shadowFrameBuffers: GPUBuffer[] = [];
   private bg0!: GPUBindGroup;
+  private bg0Mirror!: GPUBindGroup;
   private bgObj!: GPUBindGroup;
   private shadowSampler!: GPUSampler;
   private linearClamp!: GPUSampler;
@@ -207,6 +234,7 @@ export class Renderer {
   private pCarOpaque!: GPURenderPipeline;
   private pCarGlass!: GPURenderPipeline;
   private pCarGhost!: GPURenderPipeline;
+  private pMirror!: GPURenderPipeline;
   private pParticle!: GPURenderPipeline;
   private pWeather!: GPURenderPipeline;
   private pSsr!: GPURenderPipeline;
@@ -238,6 +266,10 @@ export class Renderer {
   private bgBloomUp: GPUBindGroup[] = [];
   private bgComposite: [GPUBindGroup | null, GPUBindGroup | null] = [null, null];
   private bgFinalize: GPUBindGroup | null = null;
+
+  private bgMirrorTex!: GPUBindGroup;
+  private mirrorMeshes: { bezel: GPUMesh; glass: GPUMesh; stem: GPUMesh } | null = null;
+  private mirrorViews: { color: GPUTextureView; aux: GPUTextureView; depth: GPUTextureView } | null = null;
 
   // world / cars
   private world: WorldGpu | null = null;
@@ -284,7 +316,15 @@ export class Renderer {
     this.linearClamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', maxAnisotropy: 1 });
     this.shadowSampler = device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
 
+    // Fixed low-res rear-view target for the interior mirror.
+    const mRT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    const mirrorColor = device.createTexture({ label: 'mirror-color', size: [MIRROR_W, MIRROR_H, 1], format: 'rgba16float', usage: mRT });
+    const mirrorAux = device.createTexture({ label: 'mirror-aux', size: [MIRROR_W, MIRROR_H, 1], format: 'rgba16float', usage: mRT });
+    const mirrorDepth = device.createTexture({ label: 'mirror-depth', size: [MIRROR_W, MIRROR_H, 1], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    this.mirrorViews = { color: mirrorColor.createView(), aux: mirrorAux.createView(), depth: mirrorDepth.createView() };
+
     this.frameBuffer = device.createBuffer({ label: 'frame-uniforms', size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.mirrorFrameBuffer = device.createBuffer({ label: 'mirror-uniforms', size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.objectBuffer = device.createBuffer({ label: 'object-uniforms', size: MAX_SLOTS * SLOT_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.particleBuffer = device.createBuffer({ label: 'particle-instances', size: this.particleData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     this.fxaaBuffer = device.createBuffer({ label: 'fxaa-params', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -330,6 +370,10 @@ export class Renderer {
         { binding: 1, visibility: FR, sampler: { type: 'filtering' } },
       ],
     });
+    this.bgMirrorTex = device.createBindGroup({
+      layout: this.b2TexLayout,
+      entries: [{ binding: 0, resource: this.mirrorViews!.color }, { binding: 1, resource: this.linearClamp }],
+    });
     this.ssrLayout = device.createBindGroupLayout({
       label: 'ssr-layout',
       entries: [
@@ -373,7 +417,7 @@ export class Renderer {
       modules[name] = device.createShaderModule({ label: name, code: base + '\n' + code });
     };
     add('sky', skyWgsl); add('terrain', terrainWgsl); add('road', roadWgsl); add('mesh_pbr', meshPbrWgsl);
-    add('prop', propWgsl); add('car', carWgsl); add('particle', particleWgsl); add('weather', weatherWgsl);
+    add('prop', propWgsl); add('car', carWgsl); add('mirror', mirrorWgsl); add('particle', particleWgsl); add('weather', weatherWgsl);
     add('composite', compositeWgsl); add('finalize', finalizeWgsl);
     add('shadow', shadowWgsl, shadowCommonWgsl); add('prop_shadow', propShadowWgsl, shadowCommonWgsl); add('car_shadow', carShadowWgsl, shadowCommonWgsl);
     // SSR and bloom need the full common helpers too.
@@ -530,6 +574,12 @@ export class Renderer {
       fragment: { module: modules.car, entryPoint: 'fsGhost', targets: colorTransparent(alphaBlend) },
       primitive: cullNone, depthStencil: depthTransparent,
     });
+    this.pMirror = make({
+      label: 'mirror', layout: matLayouts,
+      vertex: { module: modules.mirror, entryPoint: 'vs', buffers: [layoutStatic32] },
+      fragment: { module: modules.mirror, entryPoint: 'fs', targets: colorOpaque },
+      primitive: cullNone, depthStencil: depthMain,
+    });
     this.pParticle = make({
       label: 'particles', layout: objLayouts,
       vertex: { module: modules.particle, entryPoint: 'vs', buffers: [layoutParticle] },
@@ -591,6 +641,11 @@ export class Renderer {
     this.unitMeshes.birch = this.uploadPropMesh(makeBirchMesh());
     this.unitMeshes.rock = this.uploadPropMesh(makeRockMesh());
     this.unitMeshes.grass = this.uploadPropMesh(makeGrassMesh());
+    this.mirrorMeshes = {
+      bezel: this.uploadMesh(makeMirrorQuad(MIRROR_BEZEL_W, MIRROR_BEZEL_H, -0.0025)),
+      glass: this.uploadMesh(makeMirrorQuad(MIRROR_GLASS_W, MIRROR_GLASS_H, 0.0008)),
+      stem: this.uploadMesh(makeMirrorQuad(0.014, 0.1, -0.0035, MIRROR_GLASS_H / 2 - 0.004, 0.135)),
+    };
 
     this.ready = true;
     this.setQuality(this.quality);
@@ -690,6 +745,14 @@ export class Renderer {
       layout: this.b0Layout,
       entries: [
         { binding: 0, resource: { buffer: this.frameBuffer, offset: 0, size: FRAME_BYTES } },
+        { binding: 1, resource: shadowView },
+        { binding: 2, resource: this.shadowSampler },
+      ],
+    });
+    this.bg0Mirror = device.createBindGroup({
+      layout: this.b0Layout,
+      entries: [
+        { binding: 0, resource: { buffer: this.mirrorFrameBuffer, offset: 0, size: FRAME_BYTES } },
         { binding: 1, resource: shadowView },
         { binding: 2, resource: this.shadowSampler },
       ],
@@ -927,6 +990,26 @@ export class Renderer {
     const slotSnow = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]);
     const slotDust = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [1, 0, 0, 0]);
 
+    // Interior rear-view mirror (cockpit only): rear-view camera + glass/bezel/stem slots.
+    let mirrorCam: CameraState | null = null;
+    let mirrorSlots: { bezel: number; glass: number; stem: number } | null = null;
+    if (frame.mirror && frame.car && this.mirrorMeshes) {
+      mirrorCam = buildMirrorCamera(frame.car, frame.mirror.anchor, MIRROR_ASPECT);
+      const q = frame.car.q, p = frame.car.p;
+      const centerW = v3add(p, quatRotate(q, frame.mirror.anchor));
+      const eyeW = v3add(p, quatRotate(q, frame.mirror.eye));
+      const nAxis = v3norm(v3sub(eyeW, centerW));
+      const upCar = quatRotate(q, [0, 1, 0]);
+      const yAxis = v3norm(v3sub(upCar, v3mul(nAxis, v3dot(upCar, nAxis))));
+      const xAxis = v3norm(v3cross(yAxis, nAxis));
+      const mirrorM = m4basis(xAxis, yAxis, nAxis, centerW);
+      mirrorSlots = {
+        bezel: this.allocSlot(mirrorM, [1, 1, 1, 1], [0, 0, 0, 0], [0, MIRROR_BEZEL_W / MIRROR_BEZEL_H, 0, 0]),
+        glass: this.allocSlot(mirrorM, [1, 1, 1, 1], [0, 0, 0, 0], [1, MIRROR_GLASS_W / MIRROR_GLASS_H, 0, 0]),
+        stem: this.allocSlot(mirrorM, [1, 1, 1, 1], [0, 0, 0, 0], [2, 1, 0, 0]),
+      };
+    }
+
     // ---- particles ----
     const pCount = frame.particles.pack(this.particleData, cam.pos);
     if (pCount > 0) device.queue.writeBuffer(this.particleBuffer, 0, this.particleData as any, 0, pCount * 8);
@@ -970,6 +1053,20 @@ export class Renderer {
       }
     }
     device.queue.writeBuffer(this.frameBuffer, 0, F as any, 0, FRAME_FLOATS);
+    if (mirrorCam) {
+      // Rear-view frame: own camera matrices/size, shadows disabled (reuses the main shadow
+      // texture binding with sunShadow() returning 1). Everything else matches the main frame.
+      const Fm = new Float32Array(F);
+      Fm.set(mirrorCam.viewProj, 0); Fm.set(mirrorCam.invViewProj, 16);
+      Fm[32] = mirrorCam.pos[0]; Fm[33] = mirrorCam.pos[1]; Fm[34] = mirrorCam.pos[2];
+      Fm[36] = mirrorCam.right[0]; Fm[37] = mirrorCam.right[1]; Fm[38] = mirrorCam.right[2]; Fm[39] = Math.tan(mirrorCam.fovY / 2);
+      Fm[40] = mirrorCam.up[0]; Fm[41] = mirrorCam.up[1]; Fm[42] = mirrorCam.up[2]; Fm[43] = MIRROR_ASPECT;
+      Fm[44] = mirrorCam.forward[0]; Fm[45] = mirrorCam.forward[1]; Fm[46] = mirrorCam.forward[2]; Fm[47] = mirrorCam.near;
+      Fm[51] = mirrorCam.far;
+      Fm[140] = 0.055; Fm[141] = 0; Fm[142] = cascadeCount; Fm[143] = 1.15;
+      Fm[144] = MIRROR_W; Fm[145] = MIRROR_H; Fm[146] = 1 / MIRROR_W; Fm[147] = 1 / MIRROR_H;
+      device.queue.writeBuffer(this.mirrorFrameBuffer, 0, Fm as any, 0, FRAME_FLOATS);
+    }
     device.queue.writeBuffer(this.objectBuffer, 0, this.objectData as any, 0, Math.max(1, this.slotCount) * SLOT_FLOATS);
     const shadowFrameData = new Float32Array(20);
     for (let c = 0; c < cascadeCount; c++) {
@@ -1033,6 +1130,70 @@ export class Renderer {
       pass.end();
     }
 
+    const snowCount = Math.min(1500, Math.floor(1500 * frame.weatherSnow));
+    const dustCount = Math.min(200, Math.floor(200 * frame.weatherDust));
+
+    // ---- interior mirror rear-view scene pass (before the main pass; glass samples it) ----
+    if (mirrorCam && this.mirrorViews) {
+      const mp = enc.beginRenderPass({
+        label: 'mirror-scene',
+        colorAttachments: [
+          { view: this.mirrorViews.color, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+          { view: this.mirrorViews.aux, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        ],
+        depthStencilAttachment: { view: this.mirrorViews.depth, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      });
+      mp.setBindGroup(0, this.bg0Mirror);
+      mp.setPipeline(this.pSky);
+      mp.draw(3);
+      mp.setPipeline(this.pTerrain);
+      mp.setBindGroup(1, this.bgObj, [slotTerrain]);
+      mp.setBindGroup(2, this.bgTerrain);
+      mp.setVertexBuffer(0, world.terrain.vb); mp.setIndexBuffer(world.terrain.ib, 'uint32');
+      mp.drawIndexed(world.terrain.indexCount);
+      mp.setPipeline(this.pRoad);
+      mp.setBindGroup(1, this.bgObj, [slotRoad]);
+      mp.setBindGroup(2, this.bgRoad);
+      mp.setVertexBuffer(0, world.road.vb); mp.setIndexBuffer(world.road.ib, 'uint32');
+      mp.drawIndexed(world.road.indexCount);
+      mp.setPipeline(this.pPropStatic);
+      mp.setBindGroup(1, this.bgObj, [slotProps]);
+      mp.setVertexBuffer(0, world.props.vb); mp.setIndexBuffer(world.props.ib, 'uint32');
+      mp.drawIndexed(world.props.indexCount);
+      mp.setPipeline(this.pPropInst);
+      for (const inst of world.instances) {
+        mp.setBindGroup(1, this.bgObj, [inst.slot]);
+        mp.setVertexBuffer(0, inst.unit.vb);
+        mp.setVertexBuffer(1, inst.gpu.vb);
+        mp.setIndexBuffer(inst.unit.ib, 'uint32');
+        mp.drawIndexed(inst.unit.indexCount, inst.gpu.count);
+      }
+      mp.setPipeline(this.pBanner);
+      mp.setBindGroup(1, this.bgObj, [slotBanner]);
+      mp.setBindGroup(2, world.bannerBG);
+      mp.setVertexBuffer(0, world.banners.vb); mp.setIndexBuffer(world.banners.ib, 'uint32');
+      mp.drawIndexed(world.banners.indexCount);
+      // Ghost is visible in the mirror; the player's own car is deliberately skipped.
+      if (carDraws.ghost.length) {
+        mp.setPipeline(this.pCarGhost);
+        for (const d of carDraws.ghost) {
+          mp.setBindGroup(1, this.bgObj, [d.slot]);
+          mp.setVertexBuffer(0, d.mesh.vb); mp.setIndexBuffer(d.mesh.ib, 'uint32');
+          mp.drawIndexed(d.mesh.indexCount);
+        }
+      }
+      mp.setPipeline(this.pWeather);
+      if (snowCount > 0) {
+        mp.setBindGroup(1, this.bgObj, [slotSnow]);
+        mp.draw(6 * snowCount);
+      }
+      if (dustCount > 0) {
+        mp.setBindGroup(1, this.bgObj, [slotDust]);
+        mp.draw(6 * dustCount);
+      }
+      mp.end();
+    }
+
     // ---- main scene pass ----
     const scenePass = enc.beginRenderPass({
       label: 'scene',
@@ -1085,6 +1246,20 @@ export class Renderer {
       scenePass.setVertexBuffer(0, d.mesh.vb); scenePass.setIndexBuffer(d.mesh.ib, 'uint32');
       scenePass.drawIndexed(d.mesh.indexCount);
     }
+    // interior rear-view mirror (bezel, stem, glass)
+    if (mirrorSlots && this.mirrorMeshes) {
+      scenePass.setPipeline(this.pMirror);
+      scenePass.setBindGroup(2, this.bgMirrorTex);
+      const mm = this.mirrorMeshes;
+      const drawMirrorPart = (slot: number, mesh: GPUMesh) => {
+        scenePass.setBindGroup(1, this.bgObj, [slot]);
+        scenePass.setVertexBuffer(0, mesh.vb); scenePass.setIndexBuffer(mesh.ib, 'uint32');
+        scenePass.drawIndexed(mesh.indexCount);
+      };
+      drawMirrorPart(mirrorSlots.bezel, mm.bezel);
+      drawMirrorPart(mirrorSlots.stem, mm.stem);
+      drawMirrorPart(mirrorSlots.glass, mm.glass);
+    }
     // ghost
     if (carDraws.ghost.length) {
       scenePass.setPipeline(this.pCarGhost);
@@ -1111,13 +1286,11 @@ export class Renderer {
       scenePass.draw(6, pCount);
     }
     // ambient snow / dust motes
-    const snowCount = Math.min(1500, Math.floor(1500 * frame.weatherSnow));
     if (snowCount > 0) {
       scenePass.setPipeline(this.pWeather);
       scenePass.setBindGroup(1, this.bgObj, [slotSnow]);
       scenePass.draw(6 * snowCount);
     }
-    const dustCount = Math.min(200, Math.floor(200 * frame.weatherDust));
     if (dustCount > 0) {
       scenePass.setPipeline(this.pWeather);
       scenePass.setBindGroup(1, this.bgObj, [slotDust]);

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import { CARS, CAR_ORDER } from '../src/config';
 import { parseGlb } from '../src/gpu/gltf';
-import { DrivingCamera } from '../src/render/camera';
+import { DrivingCamera, buildMirrorCamera } from '../src/render/camera';
 import { quatMul } from '../src/math';
 import type { CarTelemetry } from '../src/types';
 import { flatTrack } from './helpers';
@@ -35,13 +35,19 @@ describe('first-person camera anchors and cockpit geometry', () => {
     for (const id of CAR_ORDER) {
       const car = CARS[id];
       const m = loadCar(id);
-      const { eye, hood } = car.views;
+      const { eye, hood, mirror } = car.views;
       // Eye inside the model bounds, below the roof and above the beltline.
       expect(eye[0]).toBeGreaterThan(0.2);
       expect(eye[1]).toBeGreaterThan(1.0);
       expect(eye[1]).toBeLessThan(m.bounds.max[1] - 0.08);
       expect(eye[2]).toBeGreaterThan(m.bounds.min[2]);
       expect(eye[2]).toBeLessThan(m.bounds.max[2]);
+      // Interior mirror: centred on the windscreen header, above eye level and ahead of the driver.
+      expect(Math.abs(mirror[0])).toBeLessThan(0.06);
+      expect(mirror[1]).toBeGreaterThan(eye[1]);
+      expect(mirror[1]).toBeLessThan(m.bounds.max[1] - 0.04);
+      expect(mirror[2]).toBeGreaterThan(eye[2]);
+      expect(mirror[2]).toBeLessThan(m.bounds.max[2]);
       // Bonnet camera: on the centreline, ahead of the glasshouse front edge, below the eye.
       const glass = m.parts.filter(p => p.material.kind === 'glass');
       let glassFrontZ = -1e9;
@@ -130,6 +136,16 @@ describe('first-person camera anchors and cockpit geometry', () => {
       expect(h.pos[2]).toBeCloseTo(views.hood[2], 4);
       expect(h.forward[2]).toBeGreaterThan(0.9);
       expect((h.fovY * 180) / Math.PI).toBeGreaterThan(64);
+
+      // Rear-view mirror camera sits at the mirror anchor and looks straight back, slightly down.
+      const mc = buildMirrorCamera(car, views.mirror, 512 / 144);
+      expect(mc.pos[0]).toBeCloseTo(views.mirror[0], 4);
+      expect(mc.pos[1]).toBeCloseTo(views.mirror[1], 4);
+      expect(mc.pos[2]).toBeCloseTo(views.mirror[2], 4);
+      expect(mc.forward[2]).toBeLessThan(-0.98);
+      expect(mc.forward[1]).toBeLessThan(-0.02);
+      expect(mc.up[1]).toBeGreaterThan(0.99);
+      expect(mc.far).toBeGreaterThanOrEqual(400);
     }
   });
 

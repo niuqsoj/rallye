@@ -18,6 +18,8 @@ export interface CarViews {
   eye: [number, number, number];
   /** Bonnet camera point in GLB model space, just above the hood and ahead of the windscreen base. */
   hood: [number, number, number];
+  /** Interior rear-view mirror glass centre in GLB model space, tucked under the windscreen header at the centreline. */
+  mirror: [number, number, number];
 }
 
 export interface CarDef {
@@ -181,7 +183,8 @@ const AIGLE: CarDef = {
   stats: { speed: 0.82, accel: 0.88, grip: 0.86, drift: 0.7 },
   // Steering wheel centre (0.36, 0.90, 0.235), backrest f ≈ -0.475, roof ≈ 1.38, cowl f ≈ 0.93.
   // Eye sits above the seated cushion, ~0.13 m below the headliner and ~0.32 m above the hood.
-  views: { eye: [0.36, 1.225, -0.29], hood: [0.0, 1.005, 1.07] },
+  // Mirror hangs at the centreline just under the windscreen header (glass header y ≈ 1.37 at z ≈ 0.32).
+  views: { eye: [0.36, 1.225, -0.29], hood: [0.0, 1.005, 1.07], mirror: [0.0, 1.305, 0.32] },
   liveries: [
     { id: 'bleu', primary: [0.035, 0.16, 0.48], secondary: [0.92, 0.9, 0.84], rim: [0.9, 0.88, 0.82] },
     { id: 'rouge', primary: [0.62, 0.055, 0.035], secondary: [0.93, 0.86, 0.68], rim: [0.13, 0.13, 0.14] },
@@ -207,7 +210,8 @@ const NORD: CarDef = {
   stats: { speed: 0.78, accel: 0.78, grip: 0.7, drift: 0.96 },
   // Steering wheel centre (0.36, 0.885, 0.02), backrest f ≈ -0.655, roof ≈ 1.29, cowl f ≈ 0.47.
   // Low coupé roof: eye ~0.085 m below the headliner and ~0.30 m above the long hood.
-  views: { eye: [0.36, 1.185, -0.51], hood: [0.0, 0.975, 0.65] },
+  // Mirror sits just behind the short windscreen header (glass header y ≈ 1.26 at z ≈ 0.08).
+  views: { eye: [0.36, 1.185, -0.51], hood: [0.0, 0.975, 0.65], mirror: [0.0, 1.22, 0.08] },
   liveries: [
     { id: 'ivoire', primary: [0.86, 0.82, 0.72], secondary: [0.04, 0.22, 0.14], rim: [0.74, 0.72, 0.66] },
     { id: 'noir', primary: [0.045, 0.05, 0.055], secondary: [0.85, 0.52, 0.08], rim: [0.72, 0.6, 0.26] },
@@ -233,7 +237,8 @@ const VIF: CarDef = {
   stats: { speed: 0.8, accel: 0.84, grip: 0.82, drift: 0.58 },
   // Steering wheel centre (0.36, 0.892, 0.205), backrest f ≈ -0.495, roof ≈ 1.33, cowl f ≈ 0.865.
   // Eye ~0.085 m below the headliner and ~0.36 m above the hood.
-  views: { eye: [0.36, 1.225, -0.325], hood: [0.0, 0.97, 1.03] },
+  // Mirror sits just behind the windscreen header (ceiling ≈ 1.31–1.32 through z 0.0–0.35).
+  views: { eye: [0.36, 1.225, -0.325], hood: [0.0, 0.97, 1.03], mirror: [0.0, 1.255, 0.29] },
   liveries: [
     { id: 'rouge', primary: [0.74, 0.085, 0.04], secondary: [0.92, 0.9, 0.85], rim: [0.9, 0.88, 0.83] },
     { id: 'jaune', primary: [0.92, 0.62, 0.045], secondary: [0.05, 0.05, 0.055], rim: [0.14, 0.14, 0.15] },

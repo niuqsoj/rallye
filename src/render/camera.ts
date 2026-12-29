@@ -8,7 +8,7 @@ import type { CarViews } from '../config';
 import { valueNoise2 } from '../noise';
 
 /** Fallback first-person anchors (model space); cars supply their own via `CarDef.views`. */
-export const DEFAULT_CAR_VIEWS: CarViews = { eye: [0.36, 1.13, -0.12], hood: [0.0, 0.98, 0.9] };
+export const DEFAULT_CAR_VIEWS: CarViews = { eye: [0.36, 1.13, -0.12], hood: [0.0, 0.98, 0.9], mirror: [0.0, 1.24, 0.1] };
 
 export interface CameraState {
   pos: V3;
@@ -38,6 +38,24 @@ export function buildCamera(pos: V3, forwardIn: V3, upHint: V3, fovYDeg: number,
 }
 
 export type CameraMode = 'chase' | 'hood' | 'cockpit';
+
+/**
+ * Rear-view camera for the interior mirror: sits at the mirror glass centre and looks
+ * straight back along the car (slightly downward to keep the road in frame). The mirror
+ * shader flips the sampled image horizontally so it reads like a real rear-view mirror.
+ */
+export function buildMirrorCamera(car: { p: V3; q: Quat }, anchor: V3, aspect: number): CameraState {
+  const carFwd = quatRotate(car.q, [0, 0, 1]);
+  const carUp = quatRotate(car.q, [0, 1, 0]);
+  const off = quatRotate(car.q, anchor);
+  const pos: V3 = [car.p[0] + off[0], car.p[1] + off[1], car.p[2] + off[2]];
+  const look = v3norm([
+    -carFwd[0] - carUp[0] * 0.045,
+    -carFwd[1] - carUp[1] * 0.045,
+    -carFwd[2] - carUp[2] * 0.045,
+  ]);
+  return buildCamera(pos, look, carUp, 26, aspect, 0.15, 650);
+}
 
 export class DrivingCamera {
   mode: CameraMode = 'chase';
