@@ -7,7 +7,7 @@
 
 **Related docs:** [`README.md`](README.md) — play, controls, architecture summary, screenshots and measured results. [`AGENTS.md`](AGENTS.md) — repository map, code invariants, pitfalls and the real-browser verification workflow.
 
-**Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main`, MIT, GitHub Actions CI).
+**Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main`, MIT, GitHub Actions CI) · **Play online:** [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/) (GitHub Pages).
 
 **Current delivery snapshot (December 2026):** the game described below is implemented and verified. See [Current delivery snapshot](#current-delivery-snapshot) at the end for exact test counts, measured performance, known caveats and asset locations.
 
@@ -51,7 +51,7 @@ The game must be playable start-to-finish, look like a deliberate racing product
 - **Procedural Web Audio** for all sound (synthesised engine, tyres, wind, turbo, impacts, countdown, chime, ambient pad). No audio files.
 - **Local storage:** `localStorage` for settings/records/championship state, IndexedDB for ghost runs.
 - **Assets:** original car models authored in Blender and exported as GLB; procedural textures, terrain, vegetation, props and banners generated at runtime on CPU/Canvas. Fonts are self-hosted Fontsource packages (`@fontsource/barlow`, `@fontsource/barlow-condensed`, `@fontsource/ibm-plex-mono`). No external image, audio or model downloads at runtime.
-- **Dev/preview:** `npm ci` for a reproducible install from `package-lock.json`; `npm run dev` → `http://localhost:5173/`; `npm test` → 5 Vitest files / 18 tests; `npm run build` → `dist/`; `npm run serve` → static server on 4173, `npm run serve -- 8092` explicit, `npm run serve:auto` starts at 8092. GitHub Actions CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests.
+- **Dev/preview:** `npm ci` for a reproducible install from `package-lock.json`; `npm run dev` → `http://localhost:5173/`; `npm test` → 5 Vitest files / 18 tests; `npm run build` → `dist/`; `npm run serve` → static server on 4173, `npm run serve -- 8092` explicit, `npm run serve:auto` starts at 8092. GitHub Actions CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; `.github/workflows/pages.yml` deploys `dist/` to GitHub Pages (`https://niuqsoj.github.io/rallye/`) on pushes to `main`.
 
 ## 5. Mandatory product requirements
 
@@ -232,7 +232,7 @@ These are regression anchors, not absolute realism claims; tune with tests and p
 ### Automated
 
 - `npm ci` → clean lockfile install; `npm test` → 5 Vitest files / 18 tests: physics scenarios (including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding: model root on the road at rest, tyre bottoms within 8 mm while braking/cornering, per-wheel travel, ghost `modelPose`), track+world generation for all stages, autopilot all nine combos (asserting finish, zero off-road, one initial reset), GLB parsing integrity, and first-person camera/cockpit geometry (per-car anchors inside bounds, steering-axis tilts 22/24/21°, open hull with no runtime cut buffer, real interior headliner, fixed straight-ahead stabilised mount, bounded dynamic shake). Tests must stay deterministic and under ~30 s.
-- GitHub Actions CI (`.github/workflows/ci.yml`, Node 22) runs `npm ci`, `npm test` and `npm run build`; the initial pushed commit passed the workflow (run `52586118987`).
+- GitHub Actions CI (`.github/workflows/ci.yml`, Node 22) runs `npm ci`, `npm test` and `npm run build`; the initial pushed commit passed the workflow (run `52586118987`). GitHub Pages deploy (`.github/workflows/pages.yml`, Node 22) runs the same steps and publishes `dist/` to https://niuqsoj.github.io/rallye/ (first deploy run `52605432159`; live title screen verified in Windows Chrome 159, all requests 200 from the `/rallye/` subpath).
 - `npm run build` → `tsc --noEmit && vite build`; no errors.
 - `tests/helpers.ts` `flatTrack(surface)` stub is the canonical repeatable surface for physics metrics.
 
@@ -283,7 +283,7 @@ These are regression anchors, not absolute realism claims; tune with tests and p
 
 ## 15. Current delivery snapshot
 
-- **Repository & delivery:** public GitHub repo [niuqsoj/rallye](https://github.com/niuqsoj/rallye), default branch `main`, MIT license (`LICENSE`, `package.json`), CI + license badges in `README.md`, `.gitattributes`, `.gitignore`, `package-lock.json` synchronized with `package.json`, and `.github/workflows/ci.yml` (Node 22: `npm ci`, `npm test`, `npm run build`). Initial push CI run `52586118987` passed in 43 s.
+- **Repository & delivery:** public GitHub repo [niuqsoj/rallye](https://github.com/niuqsoj/rallye), default branch `main`, MIT license (`LICENSE`, `package.json`), CI + license badges in `README.md`, `.gitattributes`, `.gitignore`, `package-lock.json` synchronized with `package.json`, and `.github/workflows/ci.yml` (Node 22: `npm ci`, `npm test`, `npm run build`). Initial push CI run `52586118987` passed in 43 s. **Live site:** https://niuqsoj.github.io/rallye/ — deployed from `dist/` by `.github/workflows/pages.yml` on every push to `main` (Pages source: GitHub Actions; Vite `base: './'` keeps assets and `./models/*.glb` relative to the `/rallye/` subpath).
 - **Files:** see the project layout in `README.md`; `src/` has 21 TS modules (16 top-level + 5 under `render/` and `gpu/`) + 17 WGSL shader files; `public/models/` has three GLBs + `cars.json`; `assets_src/blender/` has builder scripts, `.blend` files and `inspect_glb.py`; `shots/final/` holds ten curated gallery screenshots (captured before the cabin/handling pass; grounded cars, fresh profile) and `shots/models/` holds Blender previews; both PNG sets are tracked for the GitHub README.
 - **Tests:** `npm ci` passes; 5 files / 18 tests pass; `npm run build` passes; production bundle ~278 KB JS (91 KB gzip) + 56 KB CSS (9.8 KB gzip) + local fonts + ~4.2 MB GLBs. `npm audit --omit=dev` reports zero production vulnerabilities; dev-only advisories remain in the Vitest 3.x toolchain (`tinypool`, `@vitest/mocker`).
 - **Autopilot:** all nine stage/car combos complete in Node and are asserted (alpine 198.3–211.3 s, forest 220.7–233.0 s, snow 325.3–345.1 s), zero off-road, one initial reset event. Earlier fast-forwarded live runs (before the handling pass) gave stage times like 197.8 s (alpine Aigle, silver) and 200.2/219.2/293.0 s for a National championship; stage benchmarks were not retuned in this pass.

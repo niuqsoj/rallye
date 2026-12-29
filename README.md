@@ -5,6 +5,7 @@
 **A complete 3D point-to-point rally game built directly on WebGPU** — raw WebGPU + WGSL + TypeScript, no 3D engine.
 
 [![CI](https://github.com/niuqsoj/rallye/actions/workflows/ci.yml/badge.svg)](https://github.com/niuqsoj/rallye/actions/workflows/ci.yml)
+[![Play online](https://img.shields.io/badge/play%20online-niuqsoj.github.io%2Frallye-ff5a1f?style=flat-square)](https://niuqsoj.github.io/rallye/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![WebGPU](https://img.shields.io/badge/renderer-raw%20WebGPU%20%2B%20WGSL-ff5a1f?style=flat-square)](#graphics)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9%20strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](#project-layout)
@@ -38,6 +39,10 @@ A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU
 
 > [!IMPORTANT]
 > Requires a desktop browser with **WebGPU** (recent Chrome or Edge) and hardware acceleration enabled. There is no WebGL fallback.
+
+### Play online
+
+**→ [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/)** — the production build is deployed to GitHub Pages on every push to `main` by [`.github/workflows/pages.yml`](.github/workflows/pages.yml) (tests → build → deploy).
 
 ### Run locally
 
@@ -233,7 +238,8 @@ src/gpu/gltf.ts            minimal GLB parser/loader + procedural fallback car
 public/models/*.glb        original Blender-authored cars (+ cars.json contract metadata)
 assets_src/blender/        generator scripts, .blend sources and GLB inspector for the cars
 tests/                     Vitest suites (18 tests: physics, track/world, autopilot, glTF, camera/cabin) + helpers
-.github/workflows/ci.yml   GitHub Actions CI: npm ci → npm test → npm run build (Node 22)
+.github/workflows/ci.yml     GitHub Actions CI: npm ci → npm test → npm run build (Node 22)
+.github/workflows/pages.yml  GitHub Pages deploy: same build, publishes dist/ to niuqsoj.github.io/rallye/
 tools/serve.mjs            production static server (dist/, optional port, --auto)
 shots/final/               curated verification screenshots (see gallery below)
 shots/models/              Blender preview renders of the three cars
@@ -242,7 +248,7 @@ PROMPT.md                  full product + engineering build brief
 LICENSE                    MIT license
 ```
 
-Total car geometry is ~152k triangles across the three GLBs (49–53k each, wheels ~5k each; the Blender cabin pass added the inner hull walls, headliner and pillar trims). `dist/` and `node_modules/` are git-ignored; run a build before serving. The curated PNGs under `shots/final/` and `shots/models/` are tracked so the README gallery renders on GitHub, while other files under `shots/` are ignored. GitHub Actions CI runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests (`.github/workflows/ci.yml`).
+Total car geometry is ~152k triangles across the three GLBs (49–53k each, wheels ~5k each; the Blender cabin pass added the inner hull walls, headliner and pillar trims). `dist/` and `node_modules/` are git-ignored; run a build before serving. The curated PNGs under `shots/final/` and `shots/models/` are tracked so the README gallery renders on GitHub, while other files under `shots/` are ignored. GitHub Actions CI runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests (`.github/workflows/ci.yml`). Pushes to `main` also deploy the production bundle to GitHub Pages through `.github/workflows/pages.yml`, served at [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/); the Vite build uses `base: './'` and loads models from `./models/`, so it works unchanged under the `/rallye/` subpath.
 
 ---
 
@@ -258,6 +264,7 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 - `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0). Runs in ~22–25 s locally; the autopilot suite is the slowest.
 - `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~278 KB JS / 91 KB gzip, ~56 KB CSS / 9.8 KB gzip).
 - **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
+- **GitHub Pages** (`.github/workflows/pages.yml`) runs tests + build and deploys `dist/` on every push to `main` (first deploy run `52605432159`). The live site [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/) was checked in real Windows Chrome 159 (NVIDIA Ampere, `software: false`): the title screen went live (`window.__rallye.ready`), all requests returned 200 from the `/rallye/` subpath (JS/CSS, fonts, the three `models/*.glb`), and the only console message was the known `powerPreference` warning.
 - The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the current cabin/handling pass when the first two were occupied by other projects).
 
 <a id="real-browser-verification" name="real-browser-verification"></a>
@@ -370,7 +377,7 @@ __rallye.setSetting(key, value) / __rallye.ui() / __rallye.goTitle()
 - Fonts are open-source packages (`@fontsource/barlow`, `@fontsource/barlow-condensed`, `@fontsource/ibm-plex-mono`).
 - No external network requests are required at runtime; everything is served from the built site.
 - Runtime dependencies are fonts only. Dev dependencies: Vite, TypeScript, Vitest, `@webgpu/types`, `@types/node` and `playwright-core`.
-- Source, issues and CI: [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main` branch, GitHub Actions CI on Node 22).
+- Source, issues, CI and live site: [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) (public, `main` branch, GitHub Actions CI on Node 22) · **Play online:** [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/).
 
 <a id="license" name="license"></a>
 
