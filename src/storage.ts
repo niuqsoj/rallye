@@ -1,4 +1,4 @@
-import type { CarId, DifficultyId, StageId, QualityId, LiveryDef } from './config';
+import type { CarId, DifficultyId, StageId, QualityId, LiveryDef, TimeOfDay } from './config';
 import { detectBrowserLang, type Lang } from './i18n';
 
 export type LangSetting = 'auto' | Lang;
@@ -13,6 +13,9 @@ export interface Settings {
   transmission: 'auto' | 'manual';
   camera: CameraSetting;
   ghost: boolean;
+  gamepadRumble: boolean;
+  /** Per-circuit time of day chosen in the race menu (persisted). */
+  timeOfDay: Record<StageId, TimeOfDay>;
   volumeMaster: number;
   volumeSfx: number;
   volumeMusic: number;
@@ -20,7 +23,8 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   lang: 'auto', quality: 'high', dynamicRes: true, fov: 62, shake: 1.0,
-  transmission: 'auto', camera: 'chase', ghost: true,
+  transmission: 'auto', camera: 'chase', ghost: true, gamepadRumble: true,
+  timeOfDay: { alpine: 'day', forest: 'day', snow: 'day' },
   volumeMaster: 0.8, volumeSfx: 0.85, volumeMusic: 0.42,
 };
 
@@ -37,8 +41,21 @@ export function loadSettings(): { settings: Settings; existed: boolean } {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { settings: { ...DEFAULT_SETTINGS }, existed: false };
-    const parsed = JSON.parse(raw);
-    return { settings: { ...DEFAULT_SETTINGS, ...parsed }, existed: true };
+    const parsed = JSON.parse(raw) ?? {};
+    const timeOfDay: Record<StageId, TimeOfDay> = { ...DEFAULT_SETTINGS.timeOfDay };
+    if (parsed.timeOfDay && typeof parsed.timeOfDay === 'object') {
+      for (const id of ['alpine', 'forest', 'snow'] as StageId[]) {
+        const v = parsed.timeOfDay[id];
+        if (v === 'day' || v === 'night') timeOfDay[id] = v;
+      }
+    }
+    return {
+      settings: {
+        ...DEFAULT_SETTINGS, ...parsed, timeOfDay,
+        gamepadRumble: parsed.gamepadRumble !== false,
+      },
+      existed: true,
+    };
   } catch {
     return { settings: { ...DEFAULT_SETTINGS }, existed: false };
   }

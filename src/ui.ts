@@ -133,6 +133,7 @@ export class GameUI {
     if (d.setting) {
       let s = `[data-setting="${CSS.escape(d.setting)}"]`;
       if (d.value != null) s += `[data-value="${CSS.escape(d.value)}"]`;
+      if (d.stage) s += `[data-stage="${CSS.escape(d.stage)}"]`;
       return s;
     }
     return '';
@@ -288,22 +289,33 @@ export class GameUI {
       </button>`).join('');
     const liveryName = t('livery.' + livery.id);
 
+    const todPill = (id: StageId) => {
+      const night = g.timeOfDayFor(id) === 'night';
+      const timeLabel = t(night ? 'time.night' : 'time.day');
+      const next = night ? 'day' : 'night';
+      const label = t('garage.todSwitch', { stage: t(STAGES[id].nameKey), time: timeLabel });
+      return `<button type="button" id="tod-${id}" class="tod-pill ${night ? 'night' : ''}" data-setting="timeOfDay" data-value="${next}" data-stage="${id}" role="switch" aria-checked="${night}" aria-label="${esc(label)}" title="${esc(label)}"><span class="tod-icon" aria-hidden="true">${night ? '☾' : '☀'}</span><span>${esc(timeLabel)}</span></button>`;
+    };
     const stageCards = g.mode === 'timeattack'
       ? STAGE_ORDER.map(id => {
         const s = STAGES[id];
         const active = id === sel.stage;
-        return `<button class="stage-card ${active ? 'active' : ''}" data-action="select-stage" data-id="${id}" aria-pressed="${active}">
-          <span class="stage-num">0${s.number}</span>
-          <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
-          <span class="surface-dot surface-${s.surface}"></span>
-        </button>`;
+        return `<div class="stage-row ${active ? 'active' : ''}">
+          <button class="stage-card ${active ? 'active' : ''}" data-action="select-stage" data-id="${id}" aria-pressed="${active}">
+            <span class="stage-num">0${s.number}</span>
+            <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
+            <span class="surface-dot surface-${s.surface}"></span>
+          </button>${todPill(id)}
+        </div>`;
       }).join('')
       : STAGE_ORDER.map((id, i) => {
         const s = STAGES[id];
-        return `<div class="stage-card locked ${i === 0 ? 'first' : ''}">
-          <span class="stage-num">0${i + 1}</span>
-          <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
-          <span class="surface-dot surface-${s.surface}"></span>
+        return `<div class="stage-row">
+          <div class="stage-card locked ${i === 0 ? 'first' : ''}">
+            <span class="stage-num">0${i + 1}</span>
+            <span class="stage-copy"><b>${esc(t(s.nameKey))}</b><small>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km</small></span>
+            <span class="surface-dot surface-${s.surface}"></span>
+          </div>${todPill(id)}
         </div>`;
       }).join('');
 
@@ -349,6 +361,7 @@ export class GameUI {
           <div class="panel-kicker">${esc(t('garage.stage'))}</div>
           ${g.mode === 'championship' ? `<div class="sub-kicker">${esc(t('garage.championshipStages'))}</div>` : ''}
           <div class="stage-list">${stageCards}</div>
+          <div class="field-note tod-note">${esc(t('garage.todNote'))}</div>
           ${g.mode === 'championship' ? `
             <div class="champ-note">${esc(t('garage.championshipNote'))}</div>
             <div class="diff-block">
@@ -383,6 +396,7 @@ export class GameUI {
     const el = $('#screen-loading');
     const id = g.loadingStage;
     const s = STAGES[id];
+    const todLabel = t(g.timeOfDayFor(id) === 'night' ? 'time.night' : 'time.day');
     const tipKey = `loading.tip${(Math.floor(Math.random() * 4) + 1)}`;
     const ctrls: [string, string][] = [
       ['loading.ctrl.throttle', 'W / ↑'], ['loading.ctrl.brake', 'S / ↓'], ['loading.ctrl.steer', 'Q D / A D / ← →'],
@@ -398,7 +412,7 @@ export class GameUI {
         <div class="loading-main">
           <div class="kicker"><span class="kicker-line"></span>${esc(t('loading.title'))} · 0${s.number}</div>
           <h1>${esc(t(s.nameKey))}</h1>
-          <div class="loading-meta"><span class="surface-dot surface-${s.surface}"></span>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km · ${esc(t(CARS[g.selection.car].nameKey))}</div>
+          <div class="loading-meta"><span class="surface-dot surface-${s.surface}"></span>${esc(t(s.shortKey))} · ${(s.lengthTarget / 1000).toFixed(1)} km · ${esc(todLabel)} · ${esc(t(CARS[g.selection.car].nameKey))}</div>
           <p class="loading-desc">${esc(t(s.descKey))}</p>
           <div class="loadbar"><i></i></div>
           <div class="loading-tip panel-glass"><small>${esc(t('loading.controls'))} · TIP</small><span>${esc(t(tipKey))}</span></div>
@@ -510,9 +524,10 @@ export class GameUI {
     if (!g.track) return;
     const def = g.track.def;
     const id = def.id;
+    const tod = g.timeOfDayFor(id);
     this.setText('stageNum', String(def.number).padStart(2, '0'));
     this.setText('stageName', t(def.nameKey));
-    this.setText('stageMeta', `${t('surface.' + def.surface)} · ${(def.lengthTarget / 1000).toFixed(1)} km`);
+    this.setText('stageMeta', `${t('surface.' + def.surface)} · ${(def.lengthTarget / 1000).toFixed(1)} km · ${t(tod === 'night' ? 'time.night' : 'time.day')}`);
     $('#hud-prog-name').textContent = t(def.nameKey);
     $('#hud-note-label').textContent = getLang() === 'fr' ? 'CO-PILOTE' : 'CO-DRIVER';
     $('#hud-gear-label').textContent = t('hud.gear').toUpperCase();
@@ -546,7 +561,7 @@ export class GameUI {
     this.setText('pct', `${Math.round(prog * 100)}%`);
     const nextFrac = g.race.splitIndex < 3 ? [0.25, 0.5, 0.75][g.race.splitIndex] : 1;
     this.setText('splitLabel', g.race.splitIndex < 3 ? `${t('results.sector', { n: g.race.splitIndex + 1 })} · ${Math.round(nextFrac * 100)}%` : t('hud.finish'));
-    this.setText('lights', def.env.headlights ? `● ${t('hud.lights')}` : '');
+    this.setText('lights', g.envForStage(def.id).headlights ? `● ${t('hud.lights')}` : '');
     // minimap + distance to finish
     this.setText('mapDist', `${Math.max(0, (g.track.finishS - tel.s) / 1000).toFixed(1)} km`);
     this.updateMap(tel);
@@ -786,6 +801,8 @@ export class GameUI {
             <div class="set-row" role="group" aria-labelledby="set-transmission-label"><span class="set-label" id="set-transmission-label">${esc(t('settings.transmission'))}</span>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
             <div class="set-row" role="group" aria-labelledby="set-camera-label"><span class="set-label" id="set-camera-label">${esc(t('settings.camera'))}</span>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
             <div class="set-row"><span class="set-label">${esc(t('garage.ghost'))}</span><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button></div>
+            <div class="set-row"><span class="set-label">${esc(t('settings.gamepadRumble'))}</span><button id="set-gamepadRumble" class="switch ${s.gamepadRumble ? 'on' : ''}" data-setting="gamepadRumble" data-value="${s.gamepadRumble ? 'off' : 'on'}" role="switch" aria-checked="${s.gamepadRumble}" aria-label="${esc(t('settings.gamepadRumble'))}"><i></i></button></div>
+            <small class="set-note">${esc(t('settings.gamepadRumbleNote'))}</small>
             <small class="set-note">${esc(t('settings.assists'))}</small>
           </section>
           <section>
@@ -837,7 +854,11 @@ export class GameUI {
     const action = target.dataset.action;
     const g = this.game;
     if (!action && target.dataset.setting && target.tagName === 'BUTTON') {
-      g.changeSetting(target.dataset.setting, target.dataset.value);
+      if (target.dataset.setting === 'timeOfDay') {
+        g.changeSetting('timeOfDay', { stage: target.dataset.stage as StageId, tod: target.dataset.value });
+      } else {
+        g.changeSetting(target.dataset.setting, target.dataset.value);
+      }
       return;
     }
     if (!action) return;

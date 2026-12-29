@@ -1,5 +1,6 @@
 import {
-  STAGES, STAGE_ORDER, CARS, CAR_ORDER, QUALITY, QUALITY as QUALITIES, formatTime, formatDelta, type CarId, type StageId, type ModeId, type DifficultyId, type QualityId,
+  STAGES, STAGE_ORDER, CARS, CAR_ORDER, QUALITY, QUALITY as QUALITIES, formatTime, formatDelta, stageEnv,
+  type CarId, type StageId, type ModeId, type DifficultyId, type QualityId, type TimeOfDay, type EnvDef,
 } from './config';
 import { Track, type SurfaceResult } from './track';
 import { generateWorld, type WorldData, type BannerSpec } from './world';
@@ -12,6 +13,7 @@ import { DrivingCamera, buildCamera, type CameraState, type CameraMode } from '.
 import { ParticleSystem } from './render/particles';
 import { InputManager } from './input';
 import { SoundEngine, type AudioState } from './audio';
+import { computeRumble, type RumbleTargets } from './rumble';
 import { GameUI } from './ui';
 import { t, setLang } from './i18n';
 import {
@@ -136,6 +138,7 @@ export class Game {
   private finishLampStart: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
   private lastAlpha = 0;
   simAccum = 0;
+  lastRumble: RumbleTargets = { strong: 0, weak: 0 };
 
   // test hooks
   testInput: VehicleInput | null = null;
@@ -260,6 +263,28 @@ export class Game {
     this.menuPose = { p, q, s, fx: c.fx, fz: c.fz, rx: c.rx, rz: c.rz, y: c.y };
   }
 
+  // ------------------------------------------------------------------ time of day / env
+  timeOfDayFor(stageId: StageId): TimeOfDay {
+    return this.settings.timeOfDay?.[stageId] === 'night' ? 'night' : 'day';
+  }
+
+  currentTimeOfDay(): TimeOfDay {
+    return this.timeOfDayFor(this.selection.stage);
+  }
+
+  envForStage(stageId: StageId): EnvDef {
+    return stageEnv(STAGES[stageId], this.timeOfDayFor(stageId));
+  }
+
+  currentEnv(): EnvDef {
+    return this.envForStage(this.selection.stage);
+  }
+
+  private stopRumble() {
+    if (this.lastRumble.strong !== 0 || this.lastRumble.weak !== 0) this.lastRumble = { strong: 0, weak: 0 };
+    this.input.stopRumble();
+  }
+
   // ------------------------------------------------------------------ navigation
   async goTitle() {
     if (this.screen === 'title') return;
@@ -375,6 +400,8 @@ export class Game {
     this.race = this.freshRace();
     this.simAccum = 0;
     this.cheerCooldown = 0;
+    this.lastRumble = { strong: 0, weak: 0 };
+    this.input.stopRumble();
     // finish gantry lights
     const c = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
     track.centerAt(track.finishS, c);
@@ -399,6 +426,7 @@ export class Game {
   setPaused(v: boolean) {
     if (this.screen !== 'race' || this.photo.active) return;
     this.paused = v; this.settingsOpen = false;
+    if (v) this.stopRumble();
     this.input.setCapturing(!v);
     this.ui.render();
   }
@@ -524,6 +552,22 @@ export class Game {
         saveSettings(this.settings); this.ui.render();
         return;
       }
+      case 'gamepadRumble': {
+        this.settings.gamepadRumble = value === 'on' || value === true;
+        if (!this.settings.gamepadRumble) this.stopRumble();
+        saveSettings(this.settings); this.ui.render();
+        return;
+      }
+      case 'timeOfDay': {
+        const stage = (value && typeof value === 'object' ? value.stage : this.selection.stage) as StageId;
+        const tod = (value && typeof value === 'object' ? value.tod : value) as TimeOfDay;
+        if (!STAGES[stage] || (tod !== 'day' && tod !== 'night')) return;
+        this.settings.timeOfDay[stage] = tod;
+        saveSettings(this.settings);
+        if (this.screen === 'race') this.ui.renderHudStructure();
+        this.ui.render();
+        return;
+      }
       case 'difficulty': {
         if (['club', 'national', 'elite'].includes(value)) this.selection.difficulty = value as DifficultyId;
         this.ui.render();
@@ -637,17 +681,20 @@ export class Game {
     if (this.screen === 'error') return;
     if (this.photo.active) {
       this.updatePhoto(dt);
+      this.stopRumble();
       this.audio.update(this.audioState());
       return;
     }
     if (this.settingsOpen) {
       // simulation frozen while the settings sheet is open over a stage
+      this.stopRumble();
       this.audio.update({ ...this.audioState(), paused: true });
       return;
     }
     if (this.screen === 'title' || this.screen === 'garage' || this.screen === 'loading') {
       this.menuT += dt;
       for (const p of this.particles.particles) p.active = false;
+      this.stopRumble();
       this.audio.update(this.audioState());
       return;
     }
@@ -662,6 +709,7 @@ export class Game {
       return;
     }
     if (this.screen === 'results') {
+      this.stopRumble();
       this.audio.update(this.audioState());
     }
   }
@@ -706,11 +754,12 @@ export class Game {
   private updateRace(dt: number) {
     const v = this.vehicle!, tr = this.track!;
     const race = this.race;
-    if (this.paused) { this.audio.update(this.audioState()); return; }
+    if (this.paused) { this.stopRumble(); this.audio.update(this.audioState()); return; }
     const aspect = this.cssW / this.cssH;
     let frameCollision = 0, frameLanding = 0;
 
     if (race.phase === 'countdown') {
+      this.stopRumble();
       race.countdownT -= dt;
       const rem = race.countdownT - 0.6;
       const light = rem > 0 ? Math.min(3, Math.ceil(rem)) : 0;
@@ -838,6 +887,20 @@ export class Game {
     // ghost wheel spin
     if (race.ghostRec) race.ghostSpin += 0; // advanced in ghost render using elapsed delta
 
+    // Gamepad rumble from live telemetry + impact events (on/off via Settings).
+    if (this.screen === 'race' && race.phase !== 'done') {
+      const tel = v.telemetry;
+      const targets = computeRumble({
+        speed: tel.speed, throttle: tel.throttle, brake: tel.brake, handbrake: tel.handbrake ? 1 : 0,
+        slipFront: tel.slipFront, slipRear: tel.slipRear, surface: tr.def.surface,
+        onRoad: tel.onRoad, airborne: tel.airborne, collision: frameCollision, landing: frameLanding,
+      });
+      this.lastRumble = targets;
+      this.input.applyRumble(targets.strong, targets.weak, dt, this.settings.gamepadRumble);
+    } else {
+      this.stopRumble();
+    }
+
     this.lastAlpha = Math.min(1, Math.max(0, this.simAccum / FIXED_DT));
     const carI = v.visualPose(this.lastAlpha);
     this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake * this.shakeScale();
@@ -854,7 +917,7 @@ export class Game {
     const surf = tr.def.surface;
     const budget = this.particles.budget;
     const speed = Math.abs(tel.speed);
-    const env = tr.def.env;
+    const env = this.envForStage(tr.def.id);
     const vel = v.v;
     const t = this.race.elapsed;
     const rnd = () => Math.random();
@@ -1175,16 +1238,21 @@ export class Game {
     };
   }
 
-  private buildLights(pose: { p: V3; q: Quat }, env: { headlights: boolean }): RenderLight[] {
+  private buildLights(pose: { p: V3; q: Quat }, env: { headlights: boolean }, night = false): RenderLight[] {
     const lights: RenderLight[] = [];
     if (!env.headlights) return lights;
     const f = quatRotate(pose.q, [0, 0, 1]);
     const up = quatRotate(pose.q, [0, 1, 0]);
+    // The spot attenuation in common.wgsl is tuned for these values; night beams
+    // run a touch brighter/further so the road stays readable without washing out
+    // the roadside.
+    const intensity = night ? 140 : 115;
+    const range = night ? 72 : 64;
     for (const sx of [-0.56, 0.56]) {
       const off = quatRotate(pose.q, [sx, 0.66, 1.95]);
       const pos: V3 = [pose.p[0] + off[0], pose.p[1] + off[1], pose.p[2] + off[2]];
       const dir: V3 = [f[0] - up[0] * 0.12, f[1] - up[1] * 0.12, f[2] - up[2] * 0.12];
-      lights.push({ pos, color: [1.0, 0.86, 0.64], intensity: 760, range: 58, dir, type: 2 });
+      lights.push({ pos, color: [1.0, 0.86, 0.64], intensity, range, dir, type: 2 });
     }
     if (this.finishLamp) {
       const fl = this.finishLamp;
@@ -1207,7 +1275,10 @@ export class Game {
 
   private renderNow(dt: number, forcePhoto = false) {
     if (!this.track || !this.world) return;
-    const tr = this.track, def = tr.def, env = def.env;
+    const tr = this.track, def = tr.def;
+    const tod = this.timeOfDayFor(def.id);
+    const env = stageEnv(def, tod);
+    const night = tod === 'night';
     const aspect = this.cssW / Math.max(1, this.cssH);
     const q = QUALITIES[this.settings.quality];
     let camera: CameraState;
@@ -1240,7 +1311,7 @@ export class Game {
       };
       ghost = this.ghostCar();
       const useCamera = !this.photo.active && !this.paused ? camera : (this.photo.active ? camera : (this.currentCamera ?? camera));
-      lights = this.buildLights({ p: pose.p, q: pose.q }, env);
+      lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
       dirt = this.race.dirt; speedNorm = clamp(Math.abs(v.telemetry.speed) / 42, 0, 1); braking = clamp(v.brake, 0, 1);
       stageTime = this.race.elapsed; noBlur = this.photo.active || this.race.phase === 'countdown';
       void useCamera;
@@ -1250,7 +1321,7 @@ export class Game {
         modelId: carId, livery, p: pose.p, q: pose.q, steer: 0.22,
         wheels: [0, 1, 2, 3].map(() => ({ steer: 0, spin: 0 })),
       };
-      lights = this.buildLights({ p: pose.p, q: pose.q }, env);
+      lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
       snow = env.snowfall * q.weatherMul * 0.75; dust = env.dustMotes * q.weatherMul;
     }
 
@@ -1263,7 +1334,7 @@ export class Game {
       car: player, ghost, dirt, speedNorm: noBlur && this.photo.active ? 0 : speedNorm, braking,
       headlights: env.headlights && (this.screen === 'race' || this.screen === 'title' || this.screen === 'garage'),
       lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, noSpeedBlur: noBlur,
-      interiorView,
+      interiorView, night,
       mirror: interiorView ? { anchor: views.mirror, eye: views.eye } : null,
     };
     this.renderer.render(frame);
@@ -1373,6 +1444,8 @@ export class Game {
       speedKmh: (tel?.speed ?? 0) * 3.6, gear: tel?.gear ?? 1, rpm: tel?.rpm ?? 0, redline: v?.cfg.redline ?? 0,
       throttle: tel?.throttle ?? 0, brake: tel?.brake ?? 0, steer: tel?.steer ?? 0, handbrake: tel?.handbrake ?? 0,
       airborne: tel?.airborne ?? false, onRoad: tel?.onRoad ?? true, autoTransmission: v?.autoTransmission ?? true,
+      timeOfDay: this.currentTimeOfDay(),
+      gamepadRumble: this.settings.gamepadRumble, gamepadHaptics: this.input.gamepadHaptics, rumble: { strong: +this.lastRumble.strong.toFixed(3), weak: +this.lastRumble.weak.toFixed(3) },
       language: this.lang, quality: this.settings.quality, renderScale: this.renderScale, internal: [this.renderer.internalW, this.renderer.internalH],
       canvas: [this.canvas.width, this.canvas.height], fullscreen: this.fullscreen, ghostLoaded: !!this.race.ghostRec, ghostSamples: this.race.ghostRec ? Math.floor(this.race.ghostRec.samples.length / 9) : 0,
       results: this.results ? { kind: this.results.kind, time: this.results.time, medal: this.results.medal, newBest: this.results.isNewBest, championship: this.results.championship ? { total: this.results.championship.total, difficulty: this.results.championship.difficulty, finalMedal: this.results.championship.finalMedal, newChampBest: this.results.championship.newChampBest } : undefined } : null,
@@ -1392,8 +1465,9 @@ export class Game {
       perf: () => g.getPerf(),
       resetPerf: () => { g.frameRing.length = 0; g.adaptiveSteps.length = 0; g.adaptFrames = []; g.adaptAccum = 0; g.goodStreak = 0; g.badStreak = 0; g.perfT0 = performance.now(); },
       start: async (opts: any = {}) => {
-        const { mode = 'timeattack', stage = 'alpine', car = 'aigle', livery = 0, difficulty = 'national', ghost = false, autopilot: auto = false, skipCountdown = false, testInput = null } = opts;
+        const { mode = 'timeattack', stage = 'alpine', car = 'aigle', livery = 0, difficulty = 'national', ghost = false, autopilot: auto = false, skipCountdown = false, testInput = null, timeOfDay = null } = opts;
         g.settings.ghost = !!ghost;
+        if (timeOfDay === 'day' || timeOfDay === 'night') g.settings.timeOfDay[stage as StageId] = timeOfDay;
         g.mode = mode; g.selection = { car, livery, stage, difficulty };
         g.ui.render(); // ensure ui exists
         if (mode === 'championship') {
@@ -1439,6 +1513,7 @@ export class Game {
       setLanguage: (l: LangSetting) => g.changeSetting('lang', l),
       setQuality: (q: QualityId) => g.changeSetting('quality', q),
       setSetting: (k: string, v: any) => g.changeSetting(k, v),
+      setTimeOfDay: (stage: StageId, tod: TimeOfDay) => g.changeSetting('timeOfDay', { stage, tod }),
       ui: () => ({ screen: g.screen, paused: g.paused, settingsOpen: g.settingsOpen, photo: g.photo.active, fullscreen: g.fullscreen, muted: g.muted, toast: document.querySelector('#toast')?.textContent || '', title: document.title, lang: document.documentElement.lang }),
       goTitle: () => g.goTitle(),
     };

@@ -177,9 +177,16 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .sw-s { left: 0; right: 0; top: 11px; height: 5px; }
 .sw-r { left: 7px; bottom: 4px; width: 11px; height: 11px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, .5); }
 .sub-kicker { font: 600 13px var(--body); color: var(--muted); margin: 10px 0 8px; }
-.stage-list { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 12px; }
+.stage-list { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 8px; }
+.stage-row { display: flex; align-items: stretch; gap: 6px; }
+.stage-row .stage-card { flex: 1; min-width: 0; width: auto; }
 .stage-card { display: flex; align-items: center; gap: 11px; text-align: left; padding: 10px 11px; border-radius: 10px; border: 1px solid transparent; background: rgba(244, 239, 227, .035); color: var(--paper); transition: all .15s ease; width: 100%; }
 button.stage-card:hover { background: rgba(244, 239, 227, .08); }
+.tod-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: 0 0 auto; padding: 0 9px; border-radius: 10px; border: 1px solid var(--line); background: rgba(0, 0, 0, .25); color: var(--muted); font: 600 9.5px/1 var(--mono); letter-spacing: .07em; text-transform: uppercase; transition: all .15s ease; }
+.tod-pill:hover { color: var(--paper); border-color: var(--line-2); background: rgba(244, 239, 227, .08); }
+.tod-pill.night { color: #cfd9ff; border-color: rgba(150, 170, 255, .48); background: rgba(48, 66, 132, .26); }
+.tod-icon { font-size: 13px; line-height: 1; font-family: var(--body); }
+.tod-note { margin: 0 0 11px; }
 .stage-card.active { background: rgba(255, 90, 31, .1); border-color: rgba(255, 90, 31, .5); }
 .stage-card.locked { cursor: default; background: rgba(0, 0, 0, .18); border-color: var(--line); }
 .stage-num { font: italic 800 22px/1 var(--display); color: var(--dim); width: 26px; }

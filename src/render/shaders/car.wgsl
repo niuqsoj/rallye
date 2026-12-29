@@ -86,7 +86,9 @@ fn fsOpaque(v: VOut, @builtin(front_facing) frontFacing: bool) -> FOut {
   // gauges, roll cage and steering wheel stay readable both in daylight and at night.
   if (cockpit && (cabinPart || insideFace)) {
     let hemi = 0.75 + 0.25 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    lit = lit * 0.55 + albedo * vec3f(0.55, 0.54, 0.52) * hemi;
+    let nightF = clamp(frame.carDyn.w, 0.0, 1.0);
+    let cabinFill = mix(vec3f(0.55, 0.54, 0.52), vec3f(0.16, 0.17, 0.21), nightF);
+    lit = lit * 0.55 + albedo * cabinFill * hemi;
   }
 
   var o: FOut;

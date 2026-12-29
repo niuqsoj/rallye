@@ -81,8 +81,10 @@ fn fs(v: VOut) -> FOut {
   let d = length(v.uv);
   let soft = 1.0 - smoothstep(0.1, 1.0, d);
   let a = clamp(soft * v.alpha, 0.0, 1.0);
+  let night = clamp(frame.carDyn.w, 0.0, 1.0);
+  let tint = mix(vec3f(1.0), vec3f(0.55, 0.62, 0.78), night);
   var o: FOut;
-  o.color = vec4f(v.color * a, a);
+  o.color = vec4f(v.color * tint * a, a);
   o.aux = vec4f(0.0);
   return o;
 }

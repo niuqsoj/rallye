@@ -26,7 +26,7 @@ struct Frame {
   stageParams: vec4f,       // surfaceType(0 tarmac,1 gravel,2 snow), wetness, icePatches, snowLineY
   stageParams2: vec4f,      // startS, finishS, snowfall, headlightsOn
   carPosDirt: vec4f,        // car xyz, dirt
-  carDyn: vec4f,            // speedNorm, braking, stageTime, ghostPhase
+  carDyn: vec4f,            // speedNorm, braking, stageTime, night
   lightPosRange: array<vec4f, 6>,
   lightColorInt: array<vec4f, 6>,
   lightDirType: array<vec4f, 6>, // dir xyz, type (0 off, 1 omni, 2 spot)
@@ -154,6 +154,7 @@ fn skyFull(dir0: vec3f) -> vec3f {
   let sd = max(dot(dir, sunDir), 0.0);
   let glow = frame.sunGlowWarmth.rgb;
   let sunCol = frame.sunColorExposure.rgb;
+  let nightF = clamp(frame.carDyn.w, 0.0, 1.0);
 
   // stars (dusk / night stages)
   let stars = frame.skyGroundStars.w;
@@ -170,7 +171,8 @@ fn skyFull(dir0: vec3f) -> vec3f {
   // cloud deck
   let cl = cloudLayer(dir, 1.0);
   let cloudShade = mix(vec3f(0.3, 0.33, 0.42), vec3f(1.0, 0.94, 0.86), 0.5 + 0.5 * clamp(sd * 1.4, 0.0, 1.0));
-  let cloudCol = mix(cloudShade * (frame.ambientSkySat.rgb + frame.skyHorizonSharp.rgb) * 0.62, vec3f(1.0, 0.86, 0.7) * 1.35, clamp(sd * 1.7, 0.0, 1.0) * 0.55);
+  let moonCloud = mix(vec3f(1.0, 0.86, 0.7) * 1.35, vec3f(0.12, 0.16, 0.28) * 1.05, nightF);
+  let cloudCol = mix(cloudShade * (frame.ambientSkySat.rgb + frame.skyHorizonSharp.rgb) * 0.62, moonCloud, clamp(sd * 1.7, 0.0, 1.0) * 0.55);
   col = mix(col, cloudCol, cl * 0.86);
 
   // sun halo + disc
@@ -201,7 +203,8 @@ fn skyFull(dir0: vec3f) -> vec3f {
       farCol = farCol * (0.76 + 0.38 * lightFar);
       let capNoise = fbm4(az * 9.0 + vec2f(2.7, 5.1)) * 0.075 + 0.045;
       let snowAmt = smoothstep(hFar - capNoise, hFar - capNoise * 0.22, dir.y) * snowCapAllowed;
-      farCol = mix(farCol, mix(vec3f(0.76, 0.81, 0.9), hor, 0.45) * (0.78 + 0.3 * lightFar), snowAmt * 0.72);
+      let capTone = mix(vec3f(0.76, 0.81, 0.9), hor, 0.45) * (0.78 + 0.3 * lightFar) * mix(1.0, 0.09, nightF);
+      farCol = mix(farCol, capTone, snowAmt * 0.72);
       col = mix(col, farCol, coverFar * 0.92);
     }
 
@@ -360,10 +363,15 @@ fn dynamicLights(worldPos: vec3f, n: vec3f, viewDir: vec3f, albedo: vec3f, rough
     let d = length(toL);
     if (d > range) { continue; }
     let L = toL / max(d, 0.001);
-    var att = pow(clamp(1.0 - d / range, 0.0, 1.0), 2.0) / (d * d + 0.6);
+    var att: f32;
     if (typ > 1.5) {
+      // Headlight spot: softer distance falloff so the beam reaches down the road
+      // instead of blowing out only the first few metres, with a focused cone.
+      att = pow(clamp(1.0 - d / range, 0.0, 1.0), 1.6) / (d * 0.8 + 3.0);
       let sd = dot(-L, normalize(frame.lightDirType[i].xyz));
-      att = att * smoothstep(0.72, 0.96, sd);
+      att = att * smoothstep(0.8, 0.97, sd);
+    } else {
+      att = pow(clamp(1.0 - d / range, 0.0, 1.0), 2.0) / (d * d + 0.6);
     }
     let radiance = frame.lightColorInt[i].rgb * frame.lightColorInt[i].w * att;
     let nDotL = max(dot(n, L), 0.0);

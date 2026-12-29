@@ -78,6 +78,8 @@ export interface RenderFrame {
   interiorView?: boolean;
   /** Interior rear-view mirror anchors (model space); set only while rendering the cockpit view. */
   mirror?: { anchor: V3; eye: V3 } | null;
+  /** True when the stage is running at night (drives particle/weather/sky night grading). */
+  night?: boolean;
 }
 
 export interface RendererInfo {
@@ -1085,7 +1087,7 @@ export class Renderer {
     F[152] = frame.startS; F[153] = frame.finishS; F[154] = env.snowfall; F[155] = frame.headlights ? 1 : 0;
     const cp = frame.car?.p ?? cam.pos;
     F[156] = cp[0]; F[157] = cp[1]; F[158] = cp[2]; F[159] = frame.dirt;
-    F[160] = frame.noSpeedBlur ? 0 : frame.speedNorm; F[161] = frame.braking; F[162] = frame.stageTime; F[163] = 0;
+    F[160] = frame.noSpeedBlur ? 0 : frame.speedNorm; F[161] = frame.braking; F[162] = frame.stageTime; F[163] = frame.night ? 1 : 0;
     for (let i = 0; i < 6; i++) {
       const L = frame.lights[i];
       const base = 164 + i * 4;

@@ -18,7 +18,7 @@
 
 </div>
 
-A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU + WGSL + TypeScript, no 3D engine). Three original stages, three original cars, a weighty simcade driving model, a full bilingual (English / Français) interface, time attack with a local best-run ghost, and a three-round championship.
+A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU + WGSL + TypeScript, no 3D engine). Three original stages — each playable by **day or night** — three original cars, a weighty simcade driving model with optional gamepad vibration, a full bilingual (English / Français) interface, time attack with a local best-run ghost, and a three-round championship.
 
 ### ▶ [Play online now — niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/)
 
@@ -29,10 +29,10 @@ Free in the browser. Requires a desktop browser with **WebGPU** (recent Chrome o
 
 | | | |
 | :--- | :--- | :--- |
-| 🏔️ **3 stages**<br/>Alpine tarmac · Nordic gravel · blue-hour snow | 🚗 **3 cars**<br/>AWD · RWD · FWD, three liveries each | 📷 **3 cameras**<br/>Chase · bonnet · cockpit with a real cabin |
+| 🏔️ **3 stages × day/night**<br/>Alpine tarmac · Nordic gravel · snow; pick day or night per circuit | 🚗 **3 cars**<br/>AWD · RWD · FWD, three liveries each | 📷 **3 cameras**<br/>Chase · bonnet · cockpit with a real cabin |
 | 🏆 **Championship**<br/>Three rounds, cumulative time, Club / National / Elite | ⏱️ **Time Attack**<br/>Medals, sector splits, records, saved best-run ghost | 📸 **Photo Mode**<br/>Free camera, FOV, interface toggle, PNG readback |
 | 🌍 **English / Français**<br/>Follows the browser, switchable and persisted | 🖥️ **Raw WebGPU + WGSL**<br/>No 3D engine, no WebGL fallback, no runtime network requests | ⛶ **Fullscreen**<br/>Title-bar toggle, `F` shortcut anywhere and Settings row |
-| 🎉 **Roadside atmosphere**<br/>Cheering crowds, flags, camera flashes and crowd audio | 🏔️ **Layered mountains**<br/>Domain-warped ridges, distant skyline and warped terrain textures | ♿ **Accessible UI**<br/>Keyboard focus, screen-reader labels, reduced-motion support |
+| 🎉 **Roadside atmosphere**<br/>Cheering crowds, flags, 50 m-gated camera flashes and crowd audio | 🏔️ **Layered mountains**<br/>Domain-warped ridges, distant skyline and warped terrain textures | ♿ **Accessible UI & rumble**<br/>Keyboard focus, screen-reader labels, reduced-motion, gamepad vibration toggle |
 
 **Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) · **License:** [MIT](LICENSE) · **Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
 
@@ -54,7 +54,7 @@ Free in the browser. Requires a desktop browser with **WebGPU** (recent Chrome o
 ```bash
 npm ci                 # reproducible install from package-lock.json (Node 22+)
 npm run dev            # Vite dev server → http://localhost:5173/
-npm test               # 5 Vitest files, 18 tests
+npm test               # 6 Vitest files, 22 tests
 # or build and serve the static site:
 npm run build          # tsc --noEmit && vite build → dist/
 npm run serve          # http://localhost:4173/
@@ -83,6 +83,8 @@ On first launch the UI follows the browser language (French browsers get French,
 | Photo mode | Pause → Photo mode | — |
 
 Keyboard bindings use physical key positions (`event.code`), so WASD layouts work as ZQSD on AZERTY keyboards. In automatic mode, holding the brake at a standstill selects reverse within about 0.2 s, then the brake pedal accelerates in reverse; pressing forward brakes back to near standstill and selects first. In manual mode, shift down from first at a standstill to select reverse, then use throttle.
+
+On a supported gamepad, **vibration** (dual-rumble: low-frequency motor for engine/surface/heavy impacts, high-frequency motor for road texture, slides, handbrake and braking) can be switched on or off in **Settings → Driving → Gamepad vibration**. Rumble is active only while driving and stops when paused, in menus, Photo Mode, results or when switched off.
 
 Outside active driving, `Esc` steps back: it closes Settings, leaves Photo mode back to the pause menu, and returns from the pause menu, garage or results screen to the main menu. In the pause menu, `P` (or gamepad Start) resumes driving and `Esc` quits to the main menu.
 
@@ -128,6 +130,8 @@ Photo-mode PNGs are read back from the actual HDR-composited frame (not a DOM sc
 | **01 · Col de l'Aigle** — alpine tarmac, golden hour | **02 · Forêt des Brumes** — Nordic gravel, misty morning | **03 · Nuit de Givre** — blue-hour snow and ice |
 
 Every stage is generated deterministically from a curvature/elevation recipe into a continuous centreline with terrain cut/fill, barriers, chalets, gantries, sponsor flags, trees, rocks, grass, snow poles, physics colliders, a heightfield and automatic pacenotes. Barrier sections along the corners also line up cheering low-poly spectators, waving flags, camera flashes and crowd ambience/cheer audio. Worlds are cached in memory after their first load.
+
+**Day / night per circuit:** in the garage (Time Attack and Championship) every circuit has a **Day / Night** pill next to its stage card. The choice applies to the selected circuit, persists in `settings` (`rallye.settings.v1`), and immediately updates the live garage/title backdrop as well as that circuit's race. Night variants swap the sun for cool moonlight (soft directional shadows), drop to a deep starry sky with a visible moon disc, dim clouds and skyline snow caps, turn on car headlights (with a wider, softer-falloff beam for the night), brighten the HUD **Lights** cue, and extend to the cabin fill lighting so the cockpit stays readable without looking daylight-bright. The snow stage's default "day" is its original blue-hour look; its Night mode is a deeper winter night. Day/night is visual only: surface grip, benchmarks, records and ghosts are identical.
 
 <a id="cars" name="cars"></a>
 
@@ -179,7 +183,7 @@ Stage benchmarks (gold / silver / bronze):
 | Forêt des Brumes | 03:16.00 | 03:42.00 | 04:10.00 |
 | Nuit de Givre | 03:45.00 | 04:15.00 | 04:50.00 |
 
-**Settings:** language, fullscreen, graphics quality (Low / Balanced / High / Ultra), dynamic resolution, FOV, camera shake, gearbox (automatic / manual sequential), default camera, ghost toggle and three audio volumes. Settings, records and championship progress persist in `localStorage`; ghosts are stored in the `rallye-ghosts` IndexedDB database.
+**Settings:** language, fullscreen, graphics quality (Low / Balanced / High / Ultra), dynamic resolution, FOV, camera shake, gearbox (automatic / manual sequential), default camera, ghost toggle, gamepad vibration on/off and three audio volumes; each circuit's day/night choice is made in the garage and kept with the settings. Settings, records and championship progress persist in `localStorage`; ghosts are stored in the `rallye-ghosts` IndexedDB database.
 
 ---
 
@@ -190,7 +194,7 @@ Stage benchmarks (gold / silver / bronze):
 - **HDR pipeline:** `rgba16float` colour + normal/roughness buffer + `depth32float`, forward PBR shading (metallic/roughness, clearcoat car paint), procedural atmosphere and analytic sky environment lighting.
 - **Three-cascade cascaded shadow maps:** 2048² per cascade on High, 3072² on Ultra, light-space fitted and texel-snapped, 3×3 PCF comparison sampling with cascade blending; terrain, road, props, trees, rocks and cars cast shadows.
 - **Screen-space reflections** (High / Ultra): ray marching against the depth buffer, weighted by the roughness buffer — puddles, wet tarmac, icy ruts and car paint reflect the scene.
-- **Procedural sky:** zenith/horizon/ground gradient, sun disc and multi-lobe glow, animated fbm cloud deck, atmospheric horizon haze, stars, a violet dusk for the snow stage, and layered distant mountain silhouettes with sun-side shading and ragged snow caps.
+- **Procedural sky & night lighting:** zenith/horizon/ground gradient, sun/moon disc and multi-lobe glow, animated fbm cloud deck, atmospheric horizon haze, stars, a violet dusk for the snow stage, and layered distant mountain silhouettes with sun-side shading and ragged snow caps. Per-circuit night environments use cool dim moonlight, deep navy skies with stars, dimmed clouds/snow caps and exposure tuned for a genuinely dark scene; headlights use a focused spot cone with soft distance falloff, and gamepad/tail lamps, chalet windows and gantry lamps glow against the dark.
 - **Procedural terrain:** least-squares elevation trend fitted to the stage centreline, domain-warped multi-octave relief with two blended ridged mountain families, cut/fill blended to the heightfield, warped and rotated dual-scale texture crops for the four-layer array (grass, earth, rock, snow), vertical cliff projection to avoid stretched cliffs, slope/altitude/noise splatting, ragged snow line, regional tints, strata shading, stage palettes and near-field normal detail.
 - **Roads:** spline ribbon with banked cross-section and textured shoulders:
   - **tarmac** — aggregate, cracks, wet sheen, ruts and smooth reflective puddles;
@@ -198,7 +202,7 @@ Stage benchmarks (gold / silver / bronze):
   - **snow** — packed snow, darker compacted wheel tracks, glossy blue ice and bright banks;
   - painted checkered start/finish bands.
 - **Vegetation and props:** instanced snow-dusted pines, autumn birches, boulders and wind-animated grass; guardrails, stone walls, wooden fences, snow poles, chalets with emissive windows, lit start/finish gantries and sponsor flags using a runtime-drawn, localised banner atlas.
-- **Crowds & atmosphere:** instanced low-poly spectators behind barrier spans in three poses with per-instance outfits, bobbing and arm-wave animation; waving two-tone fan flags; additive camera-flash billboards with bloom; and a procedural crowd ambience bed that swells near barriers, the start and the finish, plus cheer swells on launch, crowd passes and stage finish. Textures, models and audio are all generated locally.
+- **Crowds & atmosphere:** instanced low-poly spectators behind barrier spans in three poses with per-instance outfits, bobbing and arm-wave animation; waving two-tone fan flags; strong additive camera-flash billboards with bloom that fire only when the player's car is within 50 m (fading out between 40 m and 50 m) and are dimmed at distance; and a procedural crowd ambience bed that swells near barriers, the start and the finish, plus cheer swells on launch, crowd passes and stage finish. Textures, models and audio are all generated locally.
 - **Particles and weather:** soft billboard pools for gravel roost, dust plumes, snow spray, tyre smoke, wet-road mist, landing bursts and chips; world-anchored snowfall and sunlit dust motes wrapped around the camera, so flakes and motes stream past opposite to the car's motion (relative velocity = wind drift − camera velocity) and fly past faster the quicker the car drives.
 - **Post-processing:** soft-threshold bloom (four-level downsample/upsample chain), SSR composite, ACES tonemap, gamma, saturation/contrast/warmth grading, cool shadow tint, vignette, speed-based radial blur, film grain and a final FXAA pass.
 - **Adaptive quality:** four presets plus dynamic internal resolution. A slow window shrinks the scale after two consecutive readings below ~52 fps; three consecutive readings above ~58 fps raise it by 0.05 (within preset bounds). The render targets clamp at ~5.2M internal pixels.
@@ -244,9 +248,10 @@ src/game.ts                game state machine, race loop, ghost/records, photo m
 src/ui.ts / src/style.css  DOM UI, HUD, stage minimap, menus, settings, results, localisation, focus management/ARIA, reduced-motion/high-contrast rules
 src/i18n.ts                complete English / French dictionary
 src/storage.ts             settings, records, championship, IndexedDB ghosts
-src/input.ts               keyboard + gamepad mapping, photo controls
+src/input.ts               keyboard + gamepad mapping, photo controls, rumble actuator plumbing
+src/rumble.ts              pure telemetry/impact → dual-rumble motor mapping
 src/audio.ts               WebAudio synthesis engine
-src/config.ts              car/stage/quality/environment definitions and benchmarks
+src/config.ts              car/stage/quality/environment definitions, night environments and benchmarks
 src/track.ts               deterministic stage generation, heightfield, surface queries, barriers, pacenotes
 src/world.ts / src/geometry.ts  terrain/road meshes, procedural trees/rocks/grass, crowds/flags/flash points, guardrails, chalets, gantries, banner atlas meshes
 src/physics.ts             vehicle dynamics
@@ -259,7 +264,7 @@ src/gpu/textures.ts        procedural texture layers, mip generation, banner atl
 src/gpu/gltf.ts            minimal GLB parser/loader + procedural fallback car
 public/models/*.glb        original Blender-authored cars (+ cars.json contract metadata)
 assets_src/blender/        generator scripts, .blend sources and GLB inspector for the cars
-tests/                     Vitest suites (18 tests: physics, track/world incl. crowds/flashes, autopilot, glTF, camera/cabin) + helpers
+tests/                     Vitest suites (22 tests: physics, track/world incl. crowds/flashes, autopilot, glTF, camera/cabin, day/night + rumble) + helpers
 .github/workflows/ci.yml     GitHub Actions CI: npm ci → npm test → npm run build (Node 22)
 .github/workflows/pages.yml  GitHub Pages deploy: same build, publishes dist/ to niuqsoj.github.io/rallye/
 tools/serve.mjs            production static server (dist/, optional port, --auto)
@@ -283,8 +288,8 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### 🧪 Automated tests and build
 
 - `npm ci` — clean install from the synchronized `package-lock.json` passes; runtime dependencies are only the self-hosted Fontsource packages, with zero production audit findings.
-- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (builds all three worlds and asserts each generates crowds and camera-flash points), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera). Runs in ~23–25 s locally; the autopilot suite is the slowest.
-- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~311.5 KB JS / 100.8 KB gzip, ~57.0 KB CSS / 10.1 KB gzip).
+- `npm test` — **6 files, 22 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (builds all three worlds and asserts each generates crowds and camera-flash points), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity), `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera) and `features.test.ts` (4 tests: dark readable night environments for all three circuits, plus rumble mapping for speed/surface, slides/handbrake/landings/collisions and 0..1 clamping). Runs in ~22 s locally; the autopilot suite is the slowest.
+- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~320.8 KB JS / 103.5 KB gzip, ~57.7 KB CSS / 10.2 KB gzip).
 - **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
 - **GitHub Pages** (`.github/workflows/pages.yml`) runs tests + build and deploys `dist/` on every push to `main` (first deploy run `52605432159`). The live site [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/) was checked in real Windows Chrome 159 (NVIDIA Ampere, `software: false`): the title screen went live (`window.__rallye.ready`), all requests returned 200 from the `/rallye/` subpath (JS/CSS, fonts, the three `models/*.glb`), and the only console message was the known `powerPreference` warning.
 - The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the cabin/handling and issues #7–#9 + accessibility passes when the first two were occupied by other projects).
@@ -295,10 +300,17 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 
 Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), following the `chrome-webgpu-verify` workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
 
-**Current build — issues #7–#9 + accessibility pass (served at `http://localhost:8117/`):**
+**Current build — issues #10–#12 pass (served at `http://localhost:8117/`, real Windows Chrome 159, NVIDIA Ampere, `software: false`):**
+
+- **Day/night per circuit (#12):** every circuit has a Day/Night pill in the garage (Time Attack and Championship), switchable independently per circuit in both languages; the selection persists in `rallye.settings.v1`, keeps keyboard focus on the toggled control (`#tod-<stage>`), exposes `role="switch"`/`aria-checked`, and updates the live garage/title backdrop and race immediately. Fresh default state is all circuits Day. Verified visually in real Chrome: night garage/title backdrop (moonlit trees, lit chalet windows, dark sky), night chase and cockpit on alpine (dark starry sky, moonlit clouds, headlight beam, red tail lamps, dim cabin), night chase on forest (misty moonlit pines, lit windows, gravel road beam) and night chase on snow (dark starry sky, blue moonlit snow, snow poles, snowfall, headlights), plus snow Day regression check. HUD stage meta shows `Jour`/`Nuit` (`Day`/`Night`) and the **Phares** / **Lights** chip appears when headlights are on.
+- **Camera flashes (#11):** flash billboards now compute distance to the player's car (`frame.carPosDirt.xyz`), fade out between 40 m and 50 m and are culled beyond 50 m; their size and HDR intensity were increased (~2.4× brighter, wider halo/spikes) for clearly visible pops. Verified in live alpine night frames stopped beside a barrier crowd (bright crowd flashes near the car, no distant flash clutter in the skyline) with console clean.
+- **Gamepad vibration (#10):** pure mapping in `src/rumble.ts` drives dual-rumble (`GamepadHapticActuator.playEffect('dual-rumble')` with legacy `rumble()` fallback), throttled to ~11 Hz, reacts immediately to collisions/landings, and stops on pause, menus, loading, Photo Mode, results, settings-off and focus loss. Settings → Driving has an on/off **Gamepad vibration** / **Vibrations de la manette** switch (localized label + explanatory note, `aria-checked`, `role="switch"`), persisted across reload and focus-preserved (`#set-gamepadRumble`) with the background `inert`. Live runs reported the computed targets in `state().rumble` (alpine tarmac ~0.093/0.093, forest gravel ~0.133/0.175; collisions/landings/slides covered by unit tests). Bridge Chrome has no physical gamepad attached, so real actuator vibration was not hardware-exercised.
+- **Performance & console:** High quality, alpine night, autopilot, chase, window foreground, 7 s (900 frames): **59.95 fps avg / 16.9 ms p95**, 1710×963 internal (1366×768 viewport at 1.25 DPR), renderScale 1.0, `adaptiveSteps: []`; adapter `nvidia` / `ampere`, `software: false`. Console messages: only the known `powerPreference` warning.
+
+**Previous build — issues #7–#9 + accessibility pass (served at `http://localhost:8117/`):**
 
 - **Photo Mode input (#7):** removed the blanket `#app > * { pointer-events: auto }` override that outranked `.photo-ui` and blocked the canvas; only active blocks re-enable pointer events and the Photo Mode action buttons keep theirs. Verified in real Chrome: `document.elementFromPoint(innerWidth/2, innerHeight/2)` returns `CANVAS#gpu`, a pointer drag changed yaw from 0.0013 to −0.131 and pitch from 0.028 to −0.038, a wheel event changed FOV from 62° to 59.8°, the `save-photo` button still hit-tests to itself, and exiting returns focus to the pause menu.
-- **Roadside crowds (#8):** deterministic spectator clusters (900 per stage; 287 / 271 / 261 camera flashes on alpine / forest / snow) with three poses, per-instance jacket colours, bobbing/waving motion, waving two-tone flags, additive flash billboards with bloom and procedural crowd ambience/cheer audio. Screenshots checked on alpine (cockpit + Photo Mode), forest (chase) and snow (chase): spectators sit behind guardrails/fences, flags are visible along the barriers, flashes appear in the crowd and the AudioContext runs with no errors.
+- **Roadside crowds (#8):** deterministic spectator clusters (900 per stage; 287 / 271 / 261 camera flashes on alpine / forest / snow) with three poses, per-instance jacket colours, bobbing/waving motion, waving two-tone flags, additive flash billboards with bloom and procedural crowd ambience/cheer audio. Screenshots checked on alpine (cockpit + Photo Mode), forest (chase) and snow (chase): spectators sit behind guardrails/fences, flags are visible along the barriers, flashes appear in the crowd and the AudioContext runs with no errors. (Camera-flash strength and the 50 m car-proximity gate were updated in issues #10–#12 above.)
 - **Mountains & terrain (#9):** domain-warped heightfield ridges, layered distant skyline silhouettes with snow caps, warped/rotated dual-scale terrain crops, vertical cliff projection and a reworked rock tile. Checked on alpine cliffs, forest mist ridges and snow mountains; no repeated dark blobs/stretched cliff tiling in the reviewed frames.
 - **Accessibility:** title focus lands on the first menu card; opening Settings focuses the close control, marks the title screen `inert`, and closing restores focus to the `open-garage` card; pause focuses Resume; Photo Mode focuses the labelled region; language switching updates `<html lang>`, title, and the localized canvas `aria-label` in English and French; toast is `role="status"`; the Chrome form-label issue is resolved (settings rows use spans/`role="group"` instead of orphan `<label>`s).
 - **Performance & console:** High quality, alpine autopilot, cockpit, window foreground, 6.5 s: **59.95 fps avg / 16.9 ms p95**, 2005×1130 internal, renderScale 1.0, `adaptiveSteps: []`; adapter `nvidia` / `ampere`, `software: false`. Console messages: only the known `powerPreference` warning.
@@ -325,7 +337,7 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 - title, garage, race and results screens; all three stages in play (alpine, forest, snow); stage and final championship standings;
 - ghost save, reload and successful playback (3,955 samples for the 197.8 s alpine run); stage records and championship bests persisted across reloads;
 - championship flow from the garage through all three rounds to the final standings, results → next stage, and Time Attack retry reloading the saved ghost;
-- pause/resume, Settings open/close, settings changes (quality, FOV, gearbox, camera, dynamic resolution, ghost, language), language switching with persistence and `<html lang>`/title/meta updates;
+- pause/resume, Settings open/close, settings changes (quality, FOV, gearbox, camera, dynamic resolution, ghost, gamepad vibration, language), language switching with persistence and `<html lang>`/title/meta updates;
 - keyboard driving (acceleration, steering direction, handbrake), camera cycling (`C`), pause (`P`), steering wheel turning clockwise about its tilted column, and Photo Mode capture/readback (3.1–3.6 MB PNGs);
 - model-frame grounding for all three cars in title/garage/chase/Photo Mode, on a banked corner, after reset and for ghost playback; High/Ultra quality with adaptive resolution (59.95 fps avg / 16.9 ms p95 at High and Ultra);
 - ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
@@ -337,14 +349,15 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 
 ### 📊 Measured performance
 
-Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`. The title, chase and Ultra rows are from the original full pass; the 2005×1255 row is from the cabin/handling pass; the 2005×1130 row is the current build with crowds, flags and the skyline active.
+Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`. The title, chase and Ultra rows are from the original full pass; the 2005×1255 row is from the cabin/handling pass; the 2005×1130 row is from the issues #7–#9 build with crowds, flags and the skyline active; the 1710×963 row is the current build at night (1366×768 viewport at 1.25 DPR).
 
 | Scene | Quality | Adaptive scale / internal size | Average FPS | p95 frame time |
 | --- | --- | --- | --- | --- |
 | Title backdrop | High | 0.95 → 1712×1071 | 59.95 | 16.8 ms |
 | Col de l'Aigle (autopilot, chase) | High | 0.95 → step up to 1.00 (1803×1128) after 3.3 s | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot, cockpit, cabin/handling build) | High | 1.00 → 2005×1255 | 59.95 | 16.9 ms |
-| Col de l'Aigle (autopilot, cockpit, crowds/flags/skyline, current build) | High | 1.00 → 2005×1130 | 59.95 | 16.9 ms |
+| Col de l'Aigle (autopilot, cockpit, crowds/flags/skyline, issues #7–#9 build) | High | 1.00 → 2005×1130 | 59.95 | 16.9 ms |
+| Col de l'Aigle at night (autopilot, chase, current build) | High | 1.00 → 1710×963 | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot) | Ultra | 1.00 → steps up to 1.05, 1.10 (1983×1240) | 59.95 | 16.9 ms |
 
 HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/software adapters default to the Balanced preset; dynamic resolution can drop the internal scale to 0.65 (High), 0.6 (Balanced) or 0.5 (Low) while the HUD stays sharp. Because `powerPreference` is ignored on Windows, Chrome must be set to High performance in Windows Graphics settings for the dGPU to be used on hybrid laptops.
@@ -354,6 +367,8 @@ HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/s
 ### ⚠️ Known limitations and notes
 
 - WebGPU-only and desktop-first: no WebGL fallback, no touch driving UI, no remappable keys, no online multiplayer, and no recorded TV-style replay (the ghost is a sampled transform playback).
+- Gamepad vibration uses the standard Gamepad Haptic Actuator (`dual-rumble` via `playEffect`, with a `rumble()` fallback). The mapping and Settings toggle are tested and the computed motor targets were verified in Chrome, but the automation machine had no physical gamepad attached, so real actuator vibration was not hardware-exercised.
+- Day/night is a visual variant per circuit (lighting, sky, headlights, particles/cabin grading); physics, grip, benchmarks, records and ghosts are shared between day and night.
 - The GLB car hulls are opened over the cabin in Blender (`cabin_cutter`), with interior-material inner walls, headliner and pillar trims; there is no runtime cockpit cut. Exterior meshes, shadows and Photo Mode always use the full exported hull; in cockpit view only the player's own glass is skipped (and cabin fill/lighting still applies) — the hull mesh is never swapped.
 - Cockpit and bonnet views are verified from the driver seat on all three cars; the interior rear-view mirror is live in cockpit view but fixed (it cannot be adjusted), the exterior door mirrors are static geometry, and a head-look camera is not implemented.
 - Cars, liveries, sponsors, stages and sound are original and fictional; no real manufacturers or brands are represented.
@@ -388,10 +403,10 @@ All ten were captured from the production build on the real-GPU Chrome session w
 ```js
 __rallye.ready                 // true once the title scene is live
 __rallye.info()                // adapter fields, format, canvas/internal size, settings, language, screen, gamepad
-__rallye.state()               // screen, race phase, telemetry summary, results, championship, ghost info
+__rallye.state()               // screen, race phase, telemetry summary, timeOfDay, gamepadRumble/haptics/rumble, results, championship, ghost info
 __rallye.perf()                // samples, fpsAvg/fpsMin, frameMsAvg/P95, renderScale, adaptiveSteps, adapter
 __rallye.resetPerf()
-__rallye.start({ mode, stage, car, livery, difficulty, ghost, autopilot, skipCountdown, testInput })
+__rallye.start({ mode, stage, car, livery, difficulty, ghost, autopilot, skipCountdown, testInput, timeOfDay })
 __rallye.control({ throttle, brake, steer, handbrake, shiftUp, shiftDown })  // virtual pedal input
 __rallye.autopilot(true|false)
 __rallye.skipCountdown()
@@ -400,7 +415,7 @@ __rallye.teleport(s, speedKmh, lateral)
 __rallye.reset() / __rallye.setPaused(bool) / __rallye.setCamera('chase'|'hood'|'cockpit')
 __rallye.openPhoto({ pos, yaw, pitch, fov, hideUI }) / __rallye.closePhoto() / __rallye.capture()
 __rallye.setLanguage('auto'|'en'|'fr') / __rallye.setQuality('low'|'balanced'|'high'|'ultra')
-__rallye.setSetting(key, value) / __rallye.ui() / __rallye.goTitle()
+__rallye.setSetting(key, value) / __rallye.setTimeOfDay(stage, 'day'|'night') / __rallye.ui() / __rallye.goTitle()
 ```
 
 `state()` is the quickest way to inspect a run: `screen`, `phase`, `elapsed`, `finishTime`, `s`, `speedKmh`, `gear`, `rpm`, `lateral`, `onRoad`, `airborne`, `ghostLoaded`, `ghostSamples`, `results` and `championship` are all included. `capture()` returns `{ dataUrl, size, width, height }` from the rendered LDR texture.

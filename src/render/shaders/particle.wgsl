@@ -36,8 +36,10 @@ fn fs(v: VOut) -> FOut {
   let soft = 1.0 - smoothstep(0.12, 1.0, d);
   let detail = 0.82 + 0.18 * vnoise(v.uv * 2.6 + vec2f(v.color.a * 17.0, v.worldPos.x * 0.7));
   let alpha = clamp(soft * detail * v.color.a * nearFade, 0.0, 1.0);
+  let night = clamp(frame.carDyn.w, 0.0, 1.0);
+  let tint = mix(vec3f(1.0), vec3f(0.28, 0.32, 0.42), night);
   var o: FOut;
-  o.color = vec4f(v.color.rgb * alpha, alpha);
+  o.color = vec4f(v.color.rgb * tint * alpha, alpha);
   o.aux = vec4f(0.0);
   return o;
 }

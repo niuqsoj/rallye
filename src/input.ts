@@ -13,9 +13,14 @@ export class InputManager {
   mouseDX = 0; mouseDY = 0;
   private capturing = false;
   gamepadConnected = false;
+  gamepadHaptics = false;
   padName = '';
   private prevPadButtons: boolean[] = [];
   private padPause = false;
+  private rumbleTimer = 0;
+  private rumbleStrong = 0;
+  private rumbleWeak = 0;
+  private rumbleOn = false;
 
   constructor(private target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -27,7 +32,7 @@ export class InputManager {
     window.addEventListener('keyup', (e) => {
       this.down.delete(e.code);
     });
-    window.addEventListener('blur', () => { this.down.clear(); this.wheel = 0; });
+    window.addEventListener('blur', () => { this.down.clear(); this.wheel = 0; this.stopRumble(); });
     target.addEventListener('wheel', (e) => { if (this.capturing) { e.preventDefault(); this.wheel += Math.sign(e.deltaY); } }, { passive: false });
     for (const name of ['gamepadconnected', 'gamepaddisconnected']) {
       window.addEventListener(name, () => this.scanGamepads());
@@ -43,9 +48,14 @@ export class InputManager {
   scanGamepads() {
     const pads = navigator.getGamepads?.() ?? [];
     for (const p of pads) {
-      if (p && p.connected) { this.gamepadConnected = true; this.padName = p.id; return; }
+      if (p && p.connected) {
+        this.gamepadConnected = true; this.padName = p.id;
+        this.gamepadHaptics = this.hasActuator(p);
+        return;
+      }
     }
     this.gamepadConnected = false;
+    this.gamepadHaptics = false;
   }
 
   private getPad(): Gamepad | null {
@@ -54,10 +64,78 @@ export class InputManager {
     return null;
   }
 
+  private getActuator(pad: Gamepad | null): any {
+    const a = (pad as any)?.vibrationActuator;
+    if (!a) return null;
+    return typeof a.playEffect === 'function' || typeof a.rumble === 'function' ? a : null;
+  }
+
+  private hasActuator(pad: Gamepad | null): boolean {
+    return !!this.getActuator(pad);
+  }
+
+  private playEffect(actuator: any, strong: number, weak: number, durationMs: number) {
+    try {
+      let p: any;
+      if (typeof actuator.playEffect === 'function') {
+        p = actuator.playEffect('dual-rumble', { startDelay: 0, duration: durationMs, strongMagnitude: strong, weakMagnitude: weak });
+      } else if (typeof actuator.rumble === 'function') {
+        p = actuator.rumble(strong, weak, durationMs);
+      }
+      if (p && typeof p.catch === 'function') p.catch(() => { /* unsupported / interrupted */ });
+    } catch { /* ignore gamepad implementations that throw */ }
+  }
+
+  /**
+   * Drive the connected gamepad's dual-rumble actuator. Throttled (~11 Hz) so the
+   * effect stays alive without spamming the browser, but reacts immediately when the
+   * target changes noticeably (collisions, landings). Disabled or unsupported pads
+   * are a no-op; `stopRumble()` cancels an active effect.
+   */
+  applyRumble(strong: number, weak: number, dt: number, enabled = true) {
+    if (!enabled) { this.stopRumble(); return; }
+    const pad = this.getPad();
+    const actuator = this.getActuator(pad);
+    this.gamepadHaptics = !!actuator;
+    if (!actuator) {
+      this.rumbleTimer = 0; this.rumbleStrong = 0; this.rumbleWeak = 0; this.rumbleOn = false;
+      return;
+    }
+    const s = Math.max(0, Math.min(1, Number.isFinite(strong) ? strong : 0));
+    const w = Math.max(0, Math.min(1, Number.isFinite(weak) ? weak : 0));
+    this.rumbleTimer -= dt;
+    const changed = Math.abs(s - this.rumbleStrong) > 0.06 || Math.abs(w - this.rumbleWeak) > 0.06;
+    if (this.rumbleTimer > 0 && !changed) return;
+    const active = s >= 0.02 || w >= 0.02;
+    if (!this.rumbleOn && !active) return;
+    this.rumbleStrong = s; this.rumbleWeak = w; this.rumbleOn = active;
+    this.rumbleTimer = active ? 0.09 : 0;
+    this.playEffect(actuator, s, w, active ? 120 : 1);
+  }
+
+  stopRumble() {
+    if (!this.rumbleOn && this.rumbleStrong === 0 && this.rumbleWeak === 0) return;
+    const actuator = this.getActuator(this.getPad());
+    if (actuator) {
+      try {
+        if (typeof actuator.reset === 'function') {
+          const p = actuator.reset();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } else this.playEffect(actuator, 0, 0, 1);
+      } catch { /* ignore */ }
+    }
+    this.rumbleTimer = 0; this.rumbleStrong = 0; this.rumbleWeak = 0; this.rumbleOn = false;
+  }
+
   update() {
     const pad = this.getPad();
-    if (!pad) { this.gamepadConnected = false; return; }
+    if (!pad) {
+      this.gamepadConnected = false; this.gamepadHaptics = false;
+      this.rumbleTimer = 0; this.rumbleStrong = 0; this.rumbleWeak = 0; this.rumbleOn = false;
+      return;
+    }
     this.gamepadConnected = true; this.padName = pad.id;
+    this.gamepadHaptics = this.hasActuator(pad);
     const btn = (i: number) => !!pad.buttons[i]?.pressed;
     const prev = this.prevPadButtons;
     const pressed = (i: number) => btn(i) && !prev[i];

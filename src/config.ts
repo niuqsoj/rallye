@@ -5,6 +5,7 @@ export type StageId = 'alpine' | 'forest' | 'snow';
 export type QualityId = 'low' | 'balanced' | 'high' | 'ultra';
 export type ModeId = 'championship' | 'timeattack';
 export type DifficultyId = 'club' | 'national' | 'elite';
+export type TimeOfDay = 'day' | 'night';
 
 export interface LiveryDef {
   id: string;
@@ -317,6 +318,55 @@ export const STAGES: Record<StageId, StageDef> = {
     benchmarks: { gold: 225, silver: 255, bronze: 290 },
   },
 };
+
+// Night variants of each circuit. Moonlight replaces the sun (cool, dim, still
+// casting soft directional shadows), the sky drops to a deep blue with bright
+// stars and a visible moon disc, ambient light drops hard, and every car runs
+// headlights so the road stays readable. Snow cover, snowfall and surface
+// wetness are inherited from the day environment.
+// Values are linear HDR: because the ACES tonemap + 2.2 gamma lifts dark linear
+// values a lot, night sky/ambient need to sit around 0.002–0.05 linear to read
+// as a genuinely dark night once tone-mapped.
+const ENV_ALPINE_NIGHT: EnvDef = {
+  sunDir: [-0.34, 0.62, 0.44], sunColor: [0.55, 0.68, 1.0], sunIntensity: 0.42,
+  skyZenith: [0.0025, 0.0045, 0.012], skyHorizon: [0.014, 0.022, 0.045], skyGround: [0.007, 0.009, 0.015], sunGlow: [0.1, 0.15, 0.28],
+  fogColor: [0.012, 0.018, 0.036], fogDensity: 0.0012, fogHeightFalloff: 0.012, fogBaseHeight: 6,
+  ambientSky: [0.028, 0.04, 0.075], ambientGround: [0.012, 0.015, 0.024],
+  cloudCoverage: 0.24, cloudSharpness: 0.5, stars: 1.0, exposure: 1.02, saturation: 0.96, contrast: 1.08, warmth: -0.12,
+  wetness: 0.24, snowCover: 0, headlights: true, snowfall: 0, dustMotes: 0,
+  grassTint: [0.27, 0.3, 0.2], terrainSnowLine: 0.8,
+};
+
+const ENV_FOREST_NIGHT: EnvDef = {
+  sunDir: [0.3, 0.52, 0.5], sunColor: [0.52, 0.66, 0.95], sunIntensity: 0.32,
+  skyZenith: [0.002, 0.004, 0.01], skyHorizon: [0.012, 0.02, 0.035], skyGround: [0.006, 0.008, 0.011], sunGlow: [0.08, 0.12, 0.23],
+  fogColor: [0.012, 0.018, 0.028], fogDensity: 0.0055, fogHeightFalloff: 0.024, fogBaseHeight: 4,
+  ambientSky: [0.024, 0.034, 0.055], ambientGround: [0.009, 0.012, 0.011],
+  cloudCoverage: 0.16, cloudSharpness: 0.5, stars: 0.85, exposure: 1.03, saturation: 0.93, contrast: 1.08, warmth: -0.1,
+  wetness: 0.36, snowCover: 0, headlights: true, snowfall: 0, dustMotes: 0,
+  grassTint: [0.16, 0.22, 0.16], terrainSnowLine: 2,
+};
+
+const ENV_SNOW_NIGHT: EnvDef = {
+  sunDir: [0.35, 0.3, -0.36], sunColor: [0.5, 0.64, 1.0], sunIntensity: 0.3,
+  skyZenith: [0.0015, 0.003, 0.009], skyHorizon: [0.01, 0.018, 0.038], skyGround: [0.007, 0.01, 0.02], sunGlow: [0.08, 0.12, 0.24],
+  fogColor: [0.01, 0.016, 0.032], fogDensity: 0.0028, fogHeightFalloff: 0.018, fogBaseHeight: 5,
+  ambientSky: [0.022, 0.034, 0.07], ambientGround: [0.016, 0.022, 0.04],
+  cloudCoverage: 0.22, cloudSharpness: 0.55, stars: 1.0, exposure: 1.05, saturation: 0.98, contrast: 1.07, warmth: -0.12,
+  wetness: 0, snowCover: 1.0, headlights: true, snowfall: 0.85, dustMotes: 0,
+  grassTint: [0.5, 0.52, 0.55], terrainSnowLine: 0,
+};
+
+const NIGHT_ENV: Record<StageId, EnvDef> = {
+  alpine: ENV_ALPINE_NIGHT,
+  forest: ENV_FOREST_NIGHT,
+  snow: ENV_SNOW_NIGHT,
+};
+
+/** Effective environment for a stage at the chosen time of day (day returns the canonical def.env). */
+export function stageEnv(def: StageDef, timeOfDay: TimeOfDay = 'day'): EnvDef {
+  return timeOfDay === 'night' ? NIGHT_ENV[def.id] : def.env;
+}
 
 export const STAGE_ORDER: StageId[] = ['alpine', 'forest', 'snow'];
 export const DIFFICULTIES: DifficultyId[] = ['club', 'national', 'elite'];
