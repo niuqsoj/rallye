@@ -229,7 +229,7 @@ Automated scenarios in `tests/physics.test.ts` cover acceleration and shifting f
 
 ## 🔊 Audio
 
-Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics + sub oscillator, rpm/load-dependent low-pass, intake/exhaust pulse noise, turbo whistle, tyre/surface noise that changes between tarmac, gravel and snow and rises with slip, wind, gear-shift and blow-off bursts, collision/landing thumps, countdown beeps, finish chime and a quiet generative pad. Audio starts after the first user gesture (browser autoplay policy); master, SFX and music volumes are persisted. Engine and effects are silenced in menus, paused to 18% under the pause overlay, and music ducks during a race.
+Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics + sub oscillator, rpm/load-dependent low-pass, intake/exhaust pulse noise, turbo whistle, tyre/surface noise that changes between tarmac, gravel and snow and rises with slip, wind, gear-shift and blow-off bursts, collision/landing thumps, countdown beeps, finish chime, a quiet generative pad, plus a two-layer roadside crowd ambience bed (swells near barriers, start and finish) and filtered-noise `crowdCheer` swells on GO, crowd passes and stage finish. Audio starts after the first user gesture (browser autoplay policy); master, SFX and music volumes are persisted. Engine and effects are silenced in menus, paused to 18% under the pause overlay, and music ducks during a race.
 
 ---
 
@@ -241,25 +241,25 @@ Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics
 index.html                 app shell + initial boot screen
 src/main.ts                boot sequence, car/asset loading, fatal-error UI
 src/game.ts                game state machine, race loop, ghost/records, photo mode, test API
-src/ui.ts / src/style.css  DOM UI, HUD, stage minimap, menus, settings, results, localisation rendering
+src/ui.ts / src/style.css  DOM UI, HUD, stage minimap, menus, settings, results, localisation, focus management/ARIA, reduced-motion/high-contrast rules
 src/i18n.ts                complete English / French dictionary
 src/storage.ts             settings, records, championship, IndexedDB ghosts
 src/input.ts               keyboard + gamepad mapping, photo controls
 src/audio.ts               WebAudio synthesis engine
 src/config.ts              car/stage/quality/environment definitions and benchmarks
 src/track.ts               deterministic stage generation, heightfield, surface queries, barriers, pacenotes
-src/world.ts / src/geometry.ts  terrain/road meshes, procedural trees/rocks/grass, guardrails, chalets, gantries, banner atlas meshes
+src/world.ts / src/geometry.ts  terrain/road meshes, procedural trees/rocks/grass, crowds/flags/flash points, guardrails, chalets, gantries, banner atlas meshes
 src/physics.ts             vehicle dynamics
 src/autopilot.ts           verification/demo driver with unstick recovery
-src/render/renderer.ts     WebGPU device, layouts, pipelines, passes, readback, adaptive-resolution target manager
+src/render/renderer.ts     WebGPU device, layouts, pipelines (incl. crowd & flash billboards), passes, readback, adaptive-resolution target manager
 src/render/camera.ts       chase / bonnet / cockpit rig, stabilised first-person mount, dynamic shake, rear-view mirror camera
 src/render/particles.ts    particle pool
-src/render/shaders/*.wgsl  WGSL modules (common, sky, terrain, road, prop, car, mirror, particles, weather, shadow, SSR, bloom, composite, FXAA)
+src/render/shaders/*.wgsl  WGSL modules (20 files: common, sky, terrain, road, prop, crowd, flash, car, mirror, particles, weather, shadow, SSR, bloom, composite, FXAA)
 src/gpu/textures.ts        procedural texture layers, mip generation, banner atlas drawing
 src/gpu/gltf.ts            minimal GLB parser/loader + procedural fallback car
 public/models/*.glb        original Blender-authored cars (+ cars.json contract metadata)
 assets_src/blender/        generator scripts, .blend sources and GLB inspector for the cars
-tests/                     Vitest suites (18 tests: physics, track/world, autopilot, glTF, camera/cabin) + helpers
+tests/                     Vitest suites (18 tests: physics, track/world incl. crowds/flashes, autopilot, glTF, camera/cabin) + helpers
 .github/workflows/ci.yml     GitHub Actions CI: npm ci → npm test → npm run build (Node 22)
 .github/workflows/pages.yml  GitHub Pages deploy: same build, publishes dist/ to niuqsoj.github.io/rallye/
 tools/serve.mjs            production static server (dist/, optional port, --auto)
@@ -283,11 +283,11 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### 🧪 Automated tests and build
 
 - `npm ci` — clean install from the synchronized `package-lock.json` passes; runtime dependencies are only the self-hosted Fontsource packages, with zero production audit findings.
-- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera). Runs in ~22–25 s locally; the autopilot suite is the slowest.
-- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~290 KB JS / 94 KB gzip, ~56.6 KB CSS / 9.9 KB gzip).
+- `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (builds all three worlds and asserts each generates crowds and camera-flash points), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera). Runs in ~23–25 s locally; the autopilot suite is the slowest.
+- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~311.5 KB JS / 100.8 KB gzip, ~57.0 KB CSS / 10.1 KB gzip).
 - **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
 - **GitHub Pages** (`.github/workflows/pages.yml`) runs tests + build and deploys `dist/` on every push to `main` (first deploy run `52605432159`). The live site [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/) was checked in real Windows Chrome 159 (NVIDIA Ampere, `software: false`): the title screen went live (`window.__rallye.ready`), all requests returned 200 from the `/rallye/` subpath (JS/CSS, fonts, the three `models/*.glb`), and the only console message was the known `powerPreference` warning.
-- The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the current cabin/handling pass when the first two were occupied by other projects).
+- The production build was served with `node tools/serve.mjs` on free local ports (`8092` and `8103` in the earlier full pass, `8117` for the cabin/handling and issues #7–#9 + accessibility passes when the first two were occupied by other projects).
 
 <a id="real-browser-verification" name="real-browser-verification"></a>
 
@@ -295,7 +295,15 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 
 Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), following the `chrome-webgpu-verify` workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
 
-**Issues #1–#4 pass (current build, served at `http://localhost:8123/`):**
+**Current build — issues #7–#9 + accessibility pass (served at `http://localhost:8117/`):**
+
+- **Photo Mode input (#7):** removed the blanket `#app > * { pointer-events: auto }` override that outranked `.photo-ui` and blocked the canvas; only active blocks re-enable pointer events and the Photo Mode action buttons keep theirs. Verified in real Chrome: `document.elementFromPoint(innerWidth/2, innerHeight/2)` returns `CANVAS#gpu`, a pointer drag changed yaw from 0.0013 to −0.131 and pitch from 0.028 to −0.038, a wheel event changed FOV from 62° to 59.8°, the `save-photo` button still hit-tests to itself, and exiting returns focus to the pause menu.
+- **Roadside crowds (#8):** deterministic spectator clusters (900 per stage; 287 / 271 / 261 camera flashes on alpine / forest / snow) with three poses, per-instance jacket colours, bobbing/waving motion, waving two-tone flags, additive flash billboards with bloom and procedural crowd ambience/cheer audio. Screenshots checked on alpine (cockpit + Photo Mode), forest (chase) and snow (chase): spectators sit behind guardrails/fences, flags are visible along the barriers, flashes appear in the crowd and the AudioContext runs with no errors.
+- **Mountains & terrain (#9):** domain-warped heightfield ridges, layered distant skyline silhouettes with snow caps, warped/rotated dual-scale terrain crops, vertical cliff projection and a reworked rock tile. Checked on alpine cliffs, forest mist ridges and snow mountains; no repeated dark blobs/stretched cliff tiling in the reviewed frames.
+- **Accessibility:** title focus lands on the first menu card; opening Settings focuses the close control, marks the title screen `inert`, and closing restores focus to the `open-garage` card; pause focuses Resume; Photo Mode focuses the labelled region; language switching updates `<html lang>`, title, and the localized canvas `aria-label` in English and French; toast is `role="status"`; the Chrome form-label issue is resolved (settings rows use spans/`role="group"` instead of orphan `<label>`s).
+- **Performance & console:** High quality, alpine autopilot, cockpit, window foreground, 6.5 s: **59.95 fps avg / 16.9 ms p95**, 2005×1130 internal, renderScale 1.0, `adaptiveSteps: []`; adapter `nvidia` / `ampere`, `software: false`. Console messages: only the known `powerPreference` warning.
+
+**Issues #1–#4 pass (previous build, served at `http://localhost:8123/`):**
 
 - **Snow direction (#1):** `weather.wgsl` wraps flakes and dust motes around the camera with the camera position subtracted, so relative motion equals wind drift minus camera velocity. At 28 m/s along the drift axis the old `+cam` form gave +29.35 m/s forward relative motion; the fixed form gives −26.65 m/s (flakes stream backwards past the car, faster the quicker it drives). Snow-stage cockpit/chase screenshots show the corrected snowfall with no shader or validation errors.
 - **Esc back navigation (#2):** verified in real Chrome with keyboard events: `Esc` in a race pauses, a second `Esc` returns to the title (`screen: 'title'`, `paused: false`), `P` resumes from pause; `Esc` exits the garage and results screens to the title; Settings closes on `Esc`, Photo Mode returns to pause on `Esc`. The pause card shows the new `P · resume — Esc · main menu` / `P · reprendre — Échap · menu principal` hint.
@@ -303,7 +311,7 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 - **Stage minimap (#4):** the HUD map panel renders the cached route outline with start ring, finish diamond and live car arrow; the canvas changes as the car advances (`simulate(6)`), the remaining-km text decreases, and the header/ARIA label switch between `CARTE` / `STAGE MAP` and their French/English descriptions. It hides with the HUD in Photo Mode.
 - **Performance with the mirror pass:** cockpit, alpine, autopilot, High, window foreground, 8 s (480 frames): **59.95 fps avg / 16.9 ms p95**, 2003×1128 internal (`1602×902` viewport at 1.25 DPR), renderScale 1.0, `adaptiveSteps: []`; adapter `nvidia` / `ampere`, `software: false`. Console messages: only the known `powerPreference` warning.
 
-**Current build — cabin / handling pass (served at `http://localhost:8117/`):**
+**Cabin / handling pass (previous build, served at `http://localhost:8117/`):**
 
 - all three cabins re-exported from Blender and checked in cockpit view on alpine tarmac (Aigle, Nord, Vif) plus Nord on snow at night, and bonnet view for all three. The cabin shows the open hull, dashboard, seats, roll cage, dark headliner, inner A-pillar edges and striped hood, with no glass tint, blocking deck strips or painted ribbons across the cabin;
 - exterior Photo Mode captures taken from a cockpit session for all three cars render the complete car (glass, roof, body, visible interior through the windows), and Aigle's chase view stays intact;
@@ -320,24 +328,22 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 - pause/resume, Settings open/close, settings changes (quality, FOV, gearbox, camera, dynamic resolution, ghost, language), language switching with persistence and `<html lang>`/title/meta updates;
 - keyboard driving (acceleration, steering direction, handbrake), camera cycling (`C`), pause (`P`), steering wheel turning clockwise about its tilted column, and Photo Mode capture/readback (3.1–3.6 MB PNGs);
 - model-frame grounding for all three cars in title/garage/chase/Photo Mode, on a banked corner, after reset and for ghost playback; High/Ultra quality with adaptive resolution (59.95 fps avg / 16.9 ms p95 at High and Ultra);
-- Photo Mode mouse look and wheel FOV verified in real Chrome after fixing the overlay hit-testing bug (centre of the viewport hit-tests to the WebGPU canvas; pointer drag changes yaw/pitch; wheel changes FOV);
-- roadside crowds, waving flags, camera flashes, distant mountain layers and reworked terrain shading verified in real Chrome on alpine and snow scenes with a clean console (only the known `powerPreference` warning) and 59.95 fps / 16.9 ms p95 at High with the crowd and skyline active; Web Audio crowd/cheer graph runs without errors;
-- keyboard focus, modal inert state, localized canvas description and live toast verified in real Chrome; ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
+- ten curated `shots/final/` screenshots captured with a fresh profile: title FR/EN, garage FR, alpine Ultra, forest FR, snow FR, two snow Photo Mode shots, pause EN and results FR.
 
 > [!WARNING]
-> **Fullscreen caveat:** the fullscreen button (title bar, pause menu and Settings row), `F` shortcut and state sync are implemented with the standard Fullscreen API, requested only from a user gesture and with rejection/unsupported handling. In the automated bridge Chrome session, `requestFullscreen()` was rejected for lack of a trusted user gesture, so the graceful-failure path (localized toast and Settings error; `fullscreen` stays false) was verified there rather than a real mode change. `document.fullscreenEnabled` is true; entering/exiting from a direct user click or key press in a regular Chrome window still needs a manual confirmation pass.
+> **Fullscreen caveat:** the fullscreen button (title bar, pause menu and Settings row), the `F` shortcut — now active on every screen, including while driving — and state sync are implemented with the standard Fullscreen API, requested only from a user gesture and with rejection/unsupported handling. In the automated bridge Chrome session, `requestFullscreen()` was rejected for lack of a trusted user gesture, so pressing `F` during a race verified the request path, localized toast and Settings error (`fullscreen` stays false) rather than a real mode change. `document.fullscreenEnabled` is true; entering/exiting from a direct user click or key press in a regular Chrome window still needs a manual confirmation pass.
 
 <a id="measured-performance" name="measured-performance"></a>
 
 ### 📊 Measured performance
 
-Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`. The title, chase and Ultra rows are from the original full pass; the current-build cockpit row was re-measured after the cabin/handling pass.
+Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), game window foreground, `window.__rallye.perf()` after `resetPerf()`. The title, chase and Ultra rows are from the original full pass; the 2005×1255 row is from the cabin/handling pass; the 2005×1130 row is the current build with crowds, flags and the skyline active.
 
 | Scene | Quality | Adaptive scale / internal size | Average FPS | p95 frame time |
 | --- | --- | --- | --- | --- |
 | Title backdrop | High | 0.95 → 1712×1071 | 59.95 | 16.8 ms |
 | Col de l'Aigle (autopilot, chase) | High | 0.95 → step up to 1.00 (1803×1128) after 3.3 s | 59.95 | 16.9 ms |
-| Col de l'Aigle (autopilot, cockpit, current build) | High | 1.00 → 2005×1255 | 59.95 | 16.9 ms |
+| Col de l'Aigle (autopilot, cockpit, cabin/handling build) | High | 1.00 → 2005×1255 | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot, cockpit, crowds/flags/skyline, current build) | High | 1.00 → 2005×1130 | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot) | Ultra | 1.00 → steps up to 1.05, 1.10 (1983×1240) | 59.95 | 16.9 ms |
 
