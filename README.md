@@ -27,7 +27,7 @@ A complete 3D point-to-point rally game built **directly on WebGPU** (raw WebGPU
 | :--- | :--- | :--- |
 | 🏔️ **3 stages**<br/>Alpine tarmac · Nordic gravel · blue-hour snow | 🚗 **3 cars**<br/>AWD · RWD · FWD, three liveries each | 📷 **3 cameras**<br/>Chase · bonnet · cockpit with a real cabin |
 | 🏆 **Championship**<br/>Three rounds, cumulative time, Club / National / Elite | ⏱️ **Time Attack**<br/>Medals, sector splits, records, saved best-run ghost | 📸 **Photo Mode**<br/>Free camera, FOV, interface toggle, PNG readback |
-| 🌍 **English / Français**<br/>Follows the browser, switchable and persisted | 🖥️ **Raw WebGPU + WGSL**<br/>No 3D engine, no WebGL fallback, no runtime network requests | ⛶ **Fullscreen**<br/>Title-bar toggle, `F` shortcut and Settings row |
+| 🌍 **English / Français**<br/>Follows the browser, switchable and persisted | 🖥️ **Raw WebGPU + WGSL**<br/>No 3D engine, no WebGL fallback, no runtime network requests | ⛶ **Fullscreen**<br/>Title-bar toggle, `F` shortcut anywhere and Settings row |
 
 **Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) · **License:** [MIT](LICENSE) · **Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
 
@@ -74,7 +74,7 @@ On first launch the UI follows the browser language (French browsers get French,
 | Reset to the road | `R` | Back |
 | Pause | `P` / `Esc` | Start |
 | Mute | `M` | — |
-| Enter / exit fullscreen (outside active driving, or while paused) | `F` | — |
+| Enter / exit fullscreen (any screen, including while driving) | `F` | — |
 | Photo mode | Pause → Photo mode | — |
 
 Keyboard bindings use physical key positions (`event.code`), so WASD layouts work as ZQSD on AZERTY keyboards. In automatic mode, holding the brake at a standstill selects reverse within about 0.2 s, then the brake pedal accelerates in reverse; pressing forward brakes back to near standstill and selects first. In manual mode, shift down from first at a standstill to select reverse, then use throttle.

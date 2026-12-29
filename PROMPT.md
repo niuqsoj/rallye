@@ -40,7 +40,7 @@ The game must be playable start-to-finish, look like a deliberate racing product
 3. **Simcade handling with real physics underneath** — fixed-step rigid chassis, ray-cast suspension, combined-slip tyres, per-surface grip, AWD/RWD/FWD drivetrains, ABS, traction control and handbrake. Keyboard-friendly, gamepad-rewarding, driftable, stable.
 4. **Three stages × three cars** — alpine tarmac at golden hour, misty Nordic gravel forest, blue-hour snow pass; Aigle R4 (AWD turbo), Nord 73 (RWD classic), Vif S2 (FWD hot hatch), each with three liveries and distinct handling.
 5. **Complete game loop** — title → garage → loading → countdown → racing → results; Championship with saved progress, Time Attack with medals/splits/ghost, records and settings persisted locally.
-6. **Bilingual and fullscreen-ready** — every player-facing string in English and French with browser-language default and persisted explicit choice; fullscreen toggle outside active gameplay plus Settings row and `F` shortcut, with graceful rejection handling.
+6. **Bilingual and fullscreen-ready** — every player-facing string in English and French with browser-language default and persisted explicit choice; visible fullscreen toggle outside active gameplay plus Settings row and `F` shortcut on every screen (including while driving), with graceful rejection handling.
 7. **Verified, not assumed** — automated simulation tests, type-check/build, and real Windows Chrome verification through the workspace MCP/bridge on a real adapter; report metrics and caveats honestly.
 
 ## 4. Platform and stack
@@ -64,7 +64,7 @@ The game must be playable start-to-finish, look like a deliberate racing product
 
 ### Fullscreen
 
-- Provide a visible fullscreen toggle in title/garage/pause/Settings (outside active driving), a Settings row, and the `F` shortcut. Request fullscreen only from a real user gesture; never auto-enter on load.
+- Provide a visible fullscreen toggle in title/garage/pause/Settings (outside active driving), a Settings row, and the `F` shortcut available on every screen including active driving. Request fullscreen only from a real user gesture; never auto-enter on load.
 - Sync UI state from `fullscreenchange`; reconfigure/resize canvas and render targets after layout changes; handle unsupported browsers and rejected requests with localized feedback without leaving state out of sync.
 - Verify entering/exiting via button, shortcut and browser exit, and confirm the viewport/canvas resize. Report honestly if automation blocks the actual request.
 
@@ -81,7 +81,7 @@ The game must be playable start-to-finish, look like a deliberate racing product
 5. **Results** — stage time, medal, targets and gaps, sector splits, championship round line or final rounds list, retry/next/garage/menu actions.
 6. **Pause / Settings / Photo Mode** — pause card over blurred HUD; Settings modal scrollable with Display/Driving/Audio sections; Photo Mode minimal chrome with Save PNG and Back to pause, `H` hides interface.
 
-**Controls (exact defaults):** `W`/`↑` throttle, `S`/`↓` brake/reverse, `A`/`D` or `←`/`→` steer, `Space` handbrake, `Q`/`Ctrl` shift down, `E`/`Shift` shift up, `C` camera, `R` reset, `P`/`Esc` pause, `M` mute, `F` fullscreen (outside driving). Bindings use physical `event.code`, so AZERTY uses physical ZQSD. **Esc back-out:** while paused `Esc` quits to the main menu (`P` / gamepad Start resume), `Esc` closes Settings, leaves Photo Mode back to pause, and returns from the garage or results screen to the title. Gamepad: RT throttle, LT brake, left stick/D-pad steer, A handbrake, LB/RB shift, Y camera, Back reset, Start pause. Photo Mode: WASD fly, Q/E down/up, Shift fast, mouse drag look, wheel FOV, H hide UI, Enter save PNG, Esc/P back.
+**Controls (exact defaults):** `W`/`↑` throttle, `S`/`↓` brake/reverse, `A`/`D` or `←`/`→` steer, `Space` handbrake, `Q`/`Ctrl` shift down, `E`/`Shift` shift up, `C` camera, `R` reset, `P`/`Esc` pause, `M` mute, `F` fullscreen (any screen, including while driving). Bindings use physical `event.code`, so AZERTY uses physical ZQSD. **Esc back-out:** while paused `Esc` quits to the main menu (`P` / gamepad Start resume), `Esc` closes Settings, leaves Photo Mode back to pause, and returns from the garage or results screen to the title. Gamepad: RT throttle, LT brake, left stick/D-pad steer, A handbrake, LB/RB shift, Y camera, Back reset, Start pause. Photo Mode: WASD fly, Q/E down/up, Shift fast, mouse drag look, wheel FOV, H hide UI, Enter save PNG, Esc/P back.
 
 **Persistence:** settings, stage records (per stage+car), championship progress and championship bests in `localStorage`; ghost runs in IndexedDB keyed `${stage}|${car}`. A fresh visit has no times, default `auto` language, quality High on discrete GPUs and Balanced on integrated/software adapters.
 

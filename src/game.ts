@@ -180,7 +180,9 @@ export class Game {
     this.renderer.onError = (msg) => { this.errorMessage = msg; this.screen = 'error'; this.input.setCapturing(false); this.ui.render(); };
     window.addEventListener('resize', () => this.onResize());
     document.addEventListener('fullscreenchange', () => {
-      this.fullscreen = !!document.fullscreenElement; this.fullscreenError = ''; this.ui.render();
+      this.fullscreen = !!document.fullscreenElement; this.fullscreenError = '';
+      this.onResize();
+      this.ui.render();
     });
     const unlockAudio = () => { this.audio.resume(); };
     window.addEventListener('pointerdown', unlockAudio);
@@ -642,9 +644,8 @@ export class Game {
 
   private handleGlobalKeys() {
     const input = this.input;
-    // Fullscreen shortcut F outside active driving (and in pause/settings).
-    const activeDriving = this.screen === 'race' && !this.paused && !this.photo.active;
-    if (input.consume('KeyF') && !activeDriving) { this.toggleFullscreen(); return; }
+    // Fullscreen shortcut F works on every screen, including active driving.
+    if (input.consume('KeyF')) { this.toggleFullscreen(); return; }
     if (this.photo.active) {
       if (input.consume('Escape') || input.consume('KeyP') || input.consume('GamepadPause')) { this.exitPhoto(); return; }
       if (input.consume('KeyH')) { this.photo.hideUI = !this.photo.hideUI; this.ui.updatePhotoUI(); }
