@@ -1,6 +1,7 @@
 {
   "name": "rallye",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "RALLYE — Tarmac & Dirt. A 3D rally game built directly on WebGPU.",

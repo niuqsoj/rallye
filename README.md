@@ -167,7 +167,7 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### Automated tests and build
 
 - `npm test` — **5 files, 18 tests, all passing** (Vitest): `physics.test.ts` (including prompt automatic/manual reverse), `track.test.ts` (also builds all three worlds), `autopilot.test.ts` (all nine stage/car combinations, now asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity) and `camera.test.ts` (per-car eye/bonnet anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, fixed straight-ahead stabilised first-person mount, bounded dynamic shake disabled at 0). The autopilot suite is the slowest (~25 s total).
-- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.1 MB including the three car GLBs and local fonts).
+- `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts).
 - The production build was served with `node tools/serve.mjs 8092` and tested at `http://localhost:8092/`; later passes used other free ports (`8103`, then `8117` when 8092/8103 were occupied by other projects).
 
 ### Real-browser verification
@@ -250,3 +250,7 @@ __rallye.setSetting(key, value) / __rallye.ui() / __rallye.goTitle()
 - Fonts are open-source packages (`@fontsource/barlow`, `@fontsource/barlow-condensed`, `@fontsource/ibm-plex-mono`).
 - No external network requests are required at runtime; everything is served from the built site.
 - Runtime dependencies are fonts only. Dev dependencies: Vite, TypeScript, Vitest, `@webgpu/types`, `@types/node` and `playwright-core`.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
