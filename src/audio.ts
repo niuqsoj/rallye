@@ -1,5 +1,24 @@
 // Fully procedural WebAudio soundtrack: engine, tyres, wind, impacts and a
 // quiet ambient pad. No audio files required.
+import type { StageId } from './config';
+
+/** Stage/time-of-day ambience mix: relative wind bed, bird/cricket call rates and crowd voices. */
+export interface AmbientProfile {
+  wind: number;
+  birds: number;
+  crickets: number;
+  voices: number;
+}
+
+export function ambientProfile(stage: StageId, night: boolean): AmbientProfile {
+  if (night) {
+    // Night is wind-led; alpine/forest keep sparse crickets, snow stays silent apart from the gale.
+    return { wind: stage === 'snow' ? 0.078 : stage === 'alpine' ? 0.048 : 0.040, birds: 0, crickets: stage === 'snow' ? 0 : 0.7, voices: 1 };
+  }
+  if (stage === 'forest') return { wind: 0.026, birds: 1.0, crickets: 0, voices: 1 };
+  if (stage === 'alpine') return { wind: 0.034, birds: 0.85, crickets: 0, voices: 1 };
+  return { wind: 0.064, birds: 0.10, crickets: 0, voices: 1 };
+}
 
 export interface AudioState {
   rpm: number;
@@ -18,6 +37,10 @@ export interface AudioState {
   inRace: boolean;
   /** 0..1 roadside crowd proximity / excitement for the ambient cheer bed. */
   crowdLevel: number;
+  /** Circuit id selects the procedural ambience palette (birds, wind, crickets). */
+  stage: StageId;
+  /** Night stages use wind/crickets instead of daytime birds. */
+  night: boolean;
 }
 
 export class SoundEngine {
@@ -33,6 +56,10 @@ export class SoundEngine {
   private surfGain!: GainNode; private surfFilter!: BiquadFilterNode;
   private windGain!: GainNode; private windFilter!: BiquadFilterNode;
   private crowdGain!: GainNode; private crowdFilterA!: BiquadFilterNode; private crowdFilterB!: BiquadFilterNode;
+  private ambWindGain!: GainNode; private ambWindFilter!: BiquadFilterNode;
+  private nextBirdAt = 0; private nextYellAt = 0; private nextCricketAt = 0;
+  private ambStage: StageId = 'alpine'; private ambNight = false;
+  private ambCounts = { birds: 0, yells: 0, crickets: 0 };
   private turboOsc!: OscillatorNode; private turboGain!: GainNode;
   private padOscs: OscillatorNode[] = []; private padGain!: GainNode; private padFilter!: BiquadFilterNode;
   private musicTimer: number | null = null;
@@ -113,6 +140,12 @@ export class SoundEngine {
       crowdSrcA.connect(this.crowdFilterA); this.crowdFilterA.connect(cgA); cgA.connect(this.crowdGain);
       crowdSrcB.connect(this.crowdFilterB); this.crowdFilterB.connect(cgB); cgB.connect(this.crowdGain);
       crowdSrcA.start(); crowdSrcB.start();
+
+      // ---- environmental wind bed (distinct from speed-dependent wind) ----
+      const ambWind = ctx.createBufferSource(); ambWind.buffer = buf; ambWind.loop = true; ambWind.playbackRate.value = 0.52;
+      this.ambWindFilter = ctx.createBiquadFilter(); this.ambWindFilter.type = 'bandpass'; this.ambWindFilter.frequency.value = 480; this.ambWindFilter.Q.value = 0.42;
+      this.ambWindGain = ctx.createGain(); this.ambWindGain.gain.value = 0.0001;
+      ambWind.connect(this.ambWindFilter); this.ambWindFilter.connect(this.ambWindGain); this.ambWindGain.connect(this.sfx); ambWind.start();
 
       // ---- turbo whistle ----
       this.turboOsc = ctx.createOscillator(); this.turboOsc.type = 'sine'; this.turboOsc.frequency.value = 2000;
@@ -227,6 +260,15 @@ export class SoundEngine {
     set(this.crowdFilterA.frequency, 500 + crowd * 360, 0.15);
     set(this.crowdFilterB.frequency, 1050 + crowd * 900, 0.15);
 
+    // environmental ambience: stage/time palette drives a slow gusting wind bed;
+    // bird/cricket calls and crowd yells are scheduled below while driving.
+    this.ambStage = s.stage;
+    this.ambNight = !!s.night;
+    const prof = ambientProfile(s.stage, s.night);
+    const gust = 0.64 + 0.22 * Math.sin(t * 0.43 + (s.stage === 'snow' ? 1.7 : s.stage === 'forest' ? 0.9 : 0.2)) + 0.13 * Math.sin(t * 1.27 + 2.1);
+    set(this.ambWindFilter.frequency, (s.stage === 'snow' ? 430 : s.stage === 'alpine' ? 520 : 360) + gust * 170 + Math.min(1, speedN) * 190, 0.3);
+    set(this.ambWindGain.gain, s.paused ? 0.0001 : prof.wind * gust + Math.min(1, speedN) * 0.018, 0.28);
+
     // turbo
     set(this.turboOsc.frequency, 1500 + s.boost * 2500 + rpm * 0.12, 0.05);
     set(this.turboGain.gain, s.paused ? 0.0001 : s.boost * load * 0.016, 0.06);
@@ -234,6 +276,8 @@ export class SoundEngine {
     if (!s.inRace) {
       set(this.engGain.gain, 0.0001, 0.2); set(this.intakeGain.gain, 0.0001, 0.2); set(this.surfGain.gain, 0.0001, 0.2);
       set(this.windGain.gain, 0.0001, 0.2); set(this.turboGain.gain, 0.0001, 0.2); set(this.crowdGain.gain, 0.0001, 0.2);
+      set(this.ambWindGain.gain, 0.0001, 0.2);
+      this.nextBirdAt = 0; this.nextCricketAt = 0; this.nextYellAt = 0;
       set(this.music.gain, this.volMusic, 0.4);
       set(this.sfx.gain, this.volSfx, 0.08);
       return;
@@ -242,7 +286,130 @@ export class SoundEngine {
     set(this.music.gain, this.volMusic * (s.inRace ? 0.55 : 1.0), 0.4);
     if (s.paused) set(this.sfx.gain, this.volSfx * 0.18, 0.12);
     else set(this.sfx.gain, this.volSfx, 0.08);
+    if (!s.paused && this.ctx.state === 'running') this.scheduleAmbient(t, prof, crowd);
     this.lastShift = t;
+  }
+
+  private panTo(node: AudioNode, pan: number) {
+    if (!this.ctx) return;
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(p); p.connect(this.sfx);
+    } else node.connect(this.sfx);
+  }
+
+  /** One distant bird phrase: 2-4 short rising/falling sine/triangle notes. */
+  private birdCall(t0: number, pan: number, bright: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const notes = 2 + Math.floor(Math.random() * 3);
+    const base = 2300 + Math.random() * 1750;
+    const falling = Math.random() < 0.45;
+    const type: OscillatorType = Math.random() < 0.6 ? 'sine' : 'triangle';
+    let at = t0;
+    for (let n = 0; n < notes; n++) {
+      const dur = 0.055 + Math.random() * 0.055;
+      const f0 = base * (0.92 + Math.random() * 0.18);
+      const o = ctx.createOscillator(); o.type = type;
+      o.frequency.setValueAtTime(f0, at);
+      o.frequency.exponentialRampToValueAtTime(f0 * (falling ? 0.84 : 1.22), at + dur * 0.55);
+      o.frequency.exponentialRampToValueAtTime(f0 * (falling ? 0.72 : 0.94), at + dur);
+      const g = ctx.createGain();
+      const peak = (0.032 + 0.024 * bright) * (0.72 + 0.28 * Math.random());
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(peak, at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      o.connect(g); this.panTo(g, pan);
+      o.start(at); o.stop(at + dur + 0.03);
+      at += dur + 0.032 + Math.random() * 0.052;
+    }
+  }
+
+  /** Sparse night cricket pulse (soft 3.9-4.6 kHz trill). */
+  private cricketCall(t0: number, pan: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const f = 3900 + Math.random() * 700;
+    const pulses = 3 + Math.floor(Math.random() * 2);
+    for (let n = 0; n < pulses; n++) {
+      const at = t0 + n * 0.09;
+      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(0.014, at + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.04);
+      o.connect(g); this.panTo(g, pan);
+      o.start(at); o.stop(at + 0.05);
+    }
+  }
+
+  /** Distant spectator shout: saw pair through two formant band-passes with a short pitch arc. */
+  private crowdYell(t0: number, pan: number, crowd: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const dur = 0.28 + Math.random() * 0.36;
+    const base = 122 + Math.random() * 145;
+    const o1 = ctx.createOscillator(); o1.type = 'sawtooth';
+    const o2 = ctx.createOscillator(); o2.type = 'square';
+    for (const [o, mul] of [[o1, 1], [o2, 1.007]] as [OscillatorNode, number][]) {
+      o.frequency.setValueAtTime(base * 0.9 * mul, t0);
+      o.frequency.linearRampToValueAtTime(base * 1.26 * mul, t0 + 0.085);
+      o.frequency.linearRampToValueAtTime(base * 0.84 * mul, t0 + dur);
+    }
+    const mix = ctx.createGain(); mix.gain.value = 0.42;
+    o1.connect(mix); const o2g = ctx.createGain(); o2g.gain.value = 0.3; o2.connect(o2g); o2g.connect(mix);
+    const formant = (freq: number, q: number, gain: number) => {
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+      const g = ctx.createGain(); g.gain.value = gain;
+      mix.connect(f); f.connect(g); return g;
+    };
+    const env = ctx.createGain();
+    const peak = 0.060 * (0.35 + Math.min(1, crowd));
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.exponentialRampToValueAtTime(peak, t0 + 0.055);
+    env.gain.setValueAtTime(peak, t0 + dur * 0.55);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    formant(560 + Math.random() * 360, 3.0, 0.9).connect(env);
+    formant(1240 + Math.random() * 720, 4.4, 0.6).connect(env);
+    this.panTo(env, pan);
+    o1.start(t0); o2.start(t0); o1.stop(t0 + dur + 0.04); o2.stop(t0 + dur + 0.04);
+  }
+
+  /** Schedule ambient calls against the audio clock (real time; silent while paused/suspended). */
+  private scheduleAmbient(t: number, prof: AmbientProfile, crowd: number) {
+    if (prof.birds > 0.01) {
+      if (this.nextBirdAt < t - 2 || this.nextBirdAt === 0) this.nextBirdAt = t + 0.35 + Math.random() * 0.9;
+      if (t >= this.nextBirdAt) {
+        this.birdCall(t + 0.02, Math.random() * 1.6 - 0.8, 0.55 + 0.45 * Math.random());
+        this.ambCounts.birds++;
+        this.nextBirdAt = t + (0.85 + Math.random() * 2.3) / Math.max(0.12, prof.birds);
+      }
+    } else this.nextBirdAt = 0;
+    if (prof.crickets > 0.01) {
+      if (this.nextCricketAt < t - 2 || this.nextCricketAt === 0) this.nextCricketAt = t + 0.5 + Math.random() * 1.2;
+      if (t >= this.nextCricketAt) {
+        this.cricketCall(t + 0.02, Math.random() * 1.6 - 0.8);
+        this.ambCounts.crickets++;
+        this.nextCricketAt = t + (0.9 + Math.random() * 2.1) / prof.crickets;
+      }
+    } else this.nextCricketAt = 0;
+    if (crowd > 0.10) {
+      if (this.nextYellAt < t - 2 || this.nextYellAt === 0) this.nextYellAt = t + 0.2 + Math.random() * 0.45;
+      if (t >= this.nextYellAt) {
+        this.crowdYell(t + 0.02, Math.random() * 1.7 - 0.85, crowd);
+        this.ambCounts.yells++;
+        this.nextYellAt = t + (0.30 + Math.random() * 1.05) / Math.max(0.2, crowd * prof.voices);
+      }
+    } else if (crowd <= 0.07) this.nextYellAt = 0;
+  }
+
+  /** Debug/verification summary of the procedural ambience (no audio device needed to read counts). */
+  ambienceDebug() {
+    return {
+      context: this.ctx?.state ?? 'none', ready: this.ready, stage: this.ambStage, night: this.ambNight,
+      profile: ambientProfile(this.ambStage, this.ambNight), counts: { ...this.ambCounts },
+    };
   }
 
   private burst(freq: number, q: number, dur: number, gain: number, sweepTo?: number) {

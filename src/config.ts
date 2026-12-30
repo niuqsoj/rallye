@@ -23,6 +23,19 @@ export interface CarViews {
   mirror: [number, number, number];
 }
 
+/**
+ * Front-windscreen definition in GLB model space (metres, ground origin).
+ * `clipZ/clipY` select the windscreen from the shared canopy glass in cockpit
+ * view; the remaining bounds place dirt/cracks and keep the driver's forward
+ * sightline (`sightX/Y/R`) free of chips.
+ */
+export interface WindshieldDef {
+  clipZ: number; clipY: number;
+  xMin: number; xMax: number;
+  yMin: number; yMax: number;
+  sightX: number; sightY: number; sightR: number;
+}
+
 export interface CarDef {
   id: CarId;
   model: string; // glb filename in public/models
@@ -35,6 +48,8 @@ export interface CarDef {
   stats: { speed: number; accel: number; grip: number; drift: number }; // 0..1 for UI bars
   /** First-person camera anchors measured from the GLB interior (steering wheel / seat / cowl). */
   views: CarViews;
+  /** Front windscreen clip/placement bounds (canopy stations at the roof header, measured from the GLBs). */
+  windshield: WindshieldDef;
   liveries: LiveryDef[];
   physics: {
     mass: number;
@@ -186,6 +201,8 @@ const AIGLE: CarDef = {
   // Eye sits above the seated cushion, ~0.13 m below the headliner and ~0.32 m above the hood.
   // Mirror hangs at the centreline just under the windscreen header (glass header y ≈ 1.37 at z ≈ 0.32).
   views: { eye: [0.36, 1.225, -0.29], hood: [0.0, 1.005, 1.07], mirror: [0.0, 1.305, 0.32] },
+  // Windscreen: canopy front stations z > 0.25 (roof header at f=0.27), belt at y ≈ 0.90.
+  windshield: { clipZ: 0.25, clipY: 0.90, xMin: -0.48, xMax: 0.45, yMin: 1.04, yMax: 1.20, sightX: 0.34, sightY: 1.14, sightR: 0.14 },
   liveries: [
     { id: 'bleu', primary: [0.035, 0.16, 0.48], secondary: [0.92, 0.9, 0.84], rim: [0.9, 0.88, 0.82] },
     { id: 'rouge', primary: [0.62, 0.055, 0.035], secondary: [0.93, 0.86, 0.68], rim: [0.13, 0.13, 0.14] },
@@ -213,6 +230,8 @@ const NORD: CarDef = {
   // Low coupé roof: eye ~0.085 m below the headliner and ~0.30 m above the long hood.
   // Mirror sits just behind the short windscreen header (glass header y ≈ 1.26 at z ≈ 0.08).
   views: { eye: [0.36, 1.185, -0.51], hood: [0.0, 0.975, 0.65], mirror: [0.0, 1.22, 0.08] },
+  // Windscreen: canopy front stations z > 0.00 (roof header at f=0.005), belt at y ≈ 0.88.
+  windshield: { clipZ: 0.0, clipY: 0.88, xMin: -0.44, xMax: 0.42, yMin: 1.00, yMax: 1.17, sightX: 0.34, sightY: 1.10, sightR: 0.14 },
   liveries: [
     { id: 'ivoire', primary: [0.86, 0.82, 0.72], secondary: [0.04, 0.22, 0.14], rim: [0.74, 0.72, 0.66] },
     { id: 'noir', primary: [0.045, 0.05, 0.055], secondary: [0.85, 0.52, 0.08], rim: [0.72, 0.6, 0.26] },
@@ -240,6 +259,8 @@ const VIF: CarDef = {
   // Eye ~0.085 m below the headliner and ~0.36 m above the hood.
   // Mirror sits just behind the windscreen header (ceiling ≈ 1.31–1.32 through z 0.0–0.35).
   views: { eye: [0.36, 1.225, -0.325], hood: [0.0, 0.97, 1.03], mirror: [0.0, 1.255, 0.29] },
+  // Windscreen: canopy front stations z > 0.40 (roof header at f=0.405), belt at y ≈ 0.88.
+  windshield: { clipZ: 0.40, clipY: 0.88, xMin: -0.45, xMax: 0.43, yMin: 1.01, yMax: 1.18, sightX: 0.34, sightY: 1.11, sightR: 0.14 },
   liveries: [
     { id: 'rouge', primary: [0.74, 0.085, 0.04], secondary: [0.92, 0.9, 0.85], rim: [0.9, 0.88, 0.83] },
     { id: 'jaune', primary: [0.92, 0.62, 0.045], secondary: [0.05, 0.05, 0.055], rim: [0.14, 0.14, 0.15] },

@@ -269,7 +269,7 @@ button.stage-card:hover { background: rgba(244, 239, 227, .08); }
 .hud-map { width: 100%; padding: 9px 12px 10px; }
 .map-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; font-family: var(--mono); font-size: 8.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .map-head span:last-child { color: var(--accent); letter-spacing: .08em; }
-.hud-map canvas { display: block; width: 100%; height: clamp(96px, 11vh, 132px); }
+.hud-map canvas { display: block; width: 100%; height: clamp(112px, 15vh, 164px); }
 .hud-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; pointer-events: none; }
 .countdown { display: flex; flex-direction: column; align-items: center; gap: 14px; opacity: 0; transform: scale(.92); transition: opacity .15s ease, transform .15s ease; }
 .countdown.show { opacity: 1; transform: scale(1); }

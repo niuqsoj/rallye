@@ -14,6 +14,7 @@ import { ParticleSystem } from './render/particles';
 import { InputManager } from './input';
 import { SoundEngine, type AudioState } from './audio';
 import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets } from './rumble';
+import { createWindshieldState, tickWindshield, addWindshieldImpact, type WindshieldState } from './windshield';
 import { GameUI } from './ui';
 import {
   stageMedal, isNewBestTime, champTarget, championshipFinalMedal, cloneChampionship,
@@ -55,6 +56,7 @@ export interface RaceState {
   wheelSpin: number[];
   resets: number;
   dirt: number;
+  windshield: WindshieldState;
 }
 
 interface WorldEntry { track: Track; world: WorldData }
@@ -187,6 +189,7 @@ export class Game {
       phase: 'countdown', elapsed: 0, countdownT: COUNTDOWN, countdownLast: 4, goT: 0, finished: false, finishTime: 0, coastT: 0,
       splitIndex: 0, splitTimes: [], splitPopupT: 0, splitPopupText: '', splitPopupCls: 'neutral', recording: [], recTimer: 0,
       ghostRec: null, ghostSpin: 0, wheelSpin: [0, 0, 0, 0], resets: 0, dirt: 0.05,
+      windshield: createWindshieldState(),
     };
   }
 
@@ -539,6 +542,11 @@ export class Game {
         saveSettings(this.settings); this.ui.render();
         return;
       }
+      case 'windshieldFx': {
+        this.settings.windshieldFx = value === 'on' || value === true;
+        saveSettings(this.settings); this.ui.render();
+        return;
+      }
       case 'timeOfDay': {
         const stage = (value && typeof value === 'object' ? value.stage : this.selection.stage) as StageId;
         const tod = (value && typeof value === 'object' ? value.tod : value) as TimeOfDay;
@@ -652,7 +660,7 @@ export class Game {
   private audioState(): AudioState {
     const v = this.vehicle, tr = this.track;
     if (this.screen !== 'race' || !v || !tr) {
-      return { rpm: 900, throttle: 0, speed: 0, gear: 1, surface: 'tarmac', zone: 0, slipRear: 0, slipFront: 0, airborne: false, braking: 0, shifting: false, boost: 0, paused: false, inRace: false, crowdLevel: 0 };
+      return { rpm: 900, throttle: 0, speed: 0, gear: 1, surface: 'tarmac', zone: 0, slipRear: 0, slipFront: 0, airborne: false, braking: 0, shifting: false, boost: 0, paused: false, inRace: false, crowdLevel: 0, stage: this.selection.stage, night: false };
     }
     const tel = v.telemetry;
     const ws = v.wheelSurface[2];
@@ -662,6 +670,7 @@ export class Game {
       slipRear: tel.slipRear, slipFront: tel.slipFront, airborne: tel.airborne, braking: v.brake,
       shifting: tel.shifting, boost: v.boost, paused: this.paused || this.settingsOpen, inRace: true,
       crowdLevel: this.crowdLevelAt(tel.s),
+      stage: tr.def.id, night: this.timeOfDayFor(tr.def.id) === 'night',
     };
   }
 
@@ -808,6 +817,10 @@ export class Game {
       if (ev.collisionHard > 250) {
         frameCollision += ev.collisionHard;
         this.audio.impact(Math.min(1, ev.collisionHard / 5200));
+      }
+      tickWindshield(this.race.windshield, FIXED_DT);
+      if (this.settings.windshieldFx && ev.collisionHard > 0) {
+        addWindshieldImpact(this.race.windshield, ev.collisionHard, CARS[this.selection.car].windshield);
       }
       if (ev.landed > 2.4) {
         frameLanding = Math.max(frameLanding, ev.landed);
@@ -1285,6 +1298,7 @@ export class Game {
         modelId: carId, livery, p: pose.p, q: pose.q, steer: -v.wheelSteerAngle,
         wheels: [0, 1, 2, 3].map(i => ({ steer: 0, spin: this.race.wheelSpin[i] })),
         travel: pose.travel,
+        windshieldClip: [CARS[carId].windshield.clipZ, CARS[carId].windshield.clipY],
       };
       ghost = this.ghostCar();
       lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
@@ -1314,6 +1328,8 @@ export class Game {
       lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, noSpeedBlur: noBlur,
       interiorView, night,
       mirror: interiorView ? { anchor: views.mirror, eye: views.eye } : null,
+      windshield: interiorView ? this.race.windshield.impacts : null,
+      windshieldFx: this.settings.windshieldFx,
     };
     this.renderer.render(frame);
   }
@@ -1421,6 +1437,8 @@ export class Game {
       airborne: tel?.airborne ?? false, onRoad: tel?.onRoad ?? true, autoTransmission: v?.autoTransmission ?? true,
       timeOfDay: this.currentTimeOfDay(),
       gamepadRumble: this.settings.gamepadRumble, gamepadHaptics: this.input.gamepadHaptics, rumble: { strong: +this.lastRumble.strong.toFixed(3), weak: +this.lastRumble.weak.toFixed(3) },
+      windshieldFx: this.settings.windshieldFx,
+      windshield: { dirt: +this.race.dirt.toFixed(3), impacts: this.race.windshield.impacts.map(p => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3), strength: +p.strength.toFixed(3), seed: +p.seed.toFixed(3) })) },
       language: this.lang, quality: this.settings.quality, renderScale: this.renderScale, internal: [this.renderer.internalW, this.renderer.internalH],
       canvas: [this.canvas.width, this.canvas.height], fullscreen: this.fullscreen, ghostLoaded: !!this.race.ghostRec, ghostSamples: this.race.ghostRec ? Math.floor(this.race.ghostRec.samples.length / 9) : 0,
       results: this.results ? { kind: this.results.kind, time: this.results.time, medal: this.results.medal, newBest: this.results.isNewBest, championship: this.results.championship ? { total: this.results.championship.total, difficulty: this.results.championship.difficulty, finalMedal: this.results.championship.finalMedal, newChampBest: this.results.championship.newChampBest } : undefined } : null,

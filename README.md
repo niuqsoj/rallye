@@ -32,7 +32,8 @@ Free in the browser. Requires a desktop browser with **WebGPU** (recent Chrome o
 | 🏔️ **3 stages × day/night**<br/>Alpine tarmac · Nordic gravel · snow; pick day or night per circuit | 🚗 **3 cars**<br/>AWD · RWD · FWD, three liveries each | 📷 **3 cameras**<br/>Chase · bonnet · cockpit with a real cabin |
 | 🏆 **Championship**<br/>Three rounds, cumulative time, Club / National / Elite | ⏱️ **Time Attack**<br/>Medals, sector splits, records, saved best-run ghost | 📸 **Photo Mode**<br/>Free camera, FOV, interface toggle, PNG readback |
 | 🌍 **English / Français**<br/>Follows the browser, switchable and persisted | 🖥️ **Raw WebGPU + WGSL**<br/>No 3D engine, no WebGL fallback, no runtime network requests | ⛶ **Fullscreen**<br/>Title-bar toggle, `F` shortcut anywhere and Settings row |
-| 🎉 **Roadside atmosphere**<br/>Cheering crowds, photographers with black cameras, flags, 50 m-gated flashes; at night only the start/finish public | 🏔️ **Layered mountains**<br/>Domain-warped ridges, distant skyline and warped terrain textures | ♿ **Accessible UI & rumble**<br/>Keyboard focus, screen-reader labels, reduced-motion, off-road/impact gamepad vibration |
+| 🎉 **Roadside atmosphere**<br/>Cheering crowds, photographers, flags, 50 m flashes, procedural birds / crickets / wind / crowd yells; night keeps only the start/finish public | 🏔️ **Layered mountains**<br/>Domain-warped ridges, distant skyline and warped terrain textures | ♿ **Accessible UI & rumble**<br/>Keyboard focus, screen-reader labels, reduced-motion, off-road/impact gamepad vibration |
+| 🪟 **Cockpit windscreen**<br/>Dust, spray, snow film and up to three hard-impact crack chips kept off the sightline (Settings toggle) | 🧭 **Road-ahead minimap**<br/>Heading-up local zoom that eases to the next corner and highlights it with a direction chevron | 🔇 **Stage ambience**<br/>Daytime bird calls, night crickets, gusting alpine/snow wind and nearby spectators yelling |
 
 **Repository:** [github.com/niuqsoj/rallye](https://github.com/niuqsoj/rallye) · **License:** [MIT](LICENSE) · **Project docs:** [AGENTS.md](AGENTS.md) is the repository guide for coding agents (architecture, invariants, verification workflow). [PROMPT.md](PROMPT.md) is the complete product and engineering brief used to build and evolve the game.
 
@@ -54,7 +55,7 @@ Free in the browser. Requires a desktop browser with **WebGPU** (recent Chrome o
 ```bash
 npm ci                 # reproducible install from package-lock.json (Node 22+)
 npm run dev            # Vite dev server → http://localhost:5173/
-npm test               # 7 Vitest files, 36 tests
+npm test               # 8 Vitest files, 41 tests
 # or build and serve the static site:
 npm run build          # tsc --noEmit && vite build → dist/
 npm run serve          # http://localhost:4173/
@@ -88,7 +89,9 @@ On a supported gamepad, **vibration** (dual-rumble) is silent while driving on t
 
 Outside active driving, `Esc` steps back: it closes Settings, leaves Photo mode back to the pause menu, and returns from the pause menu, garage or results screen to the main menu. In the pause menu, `P` (or gamepad Start) resumes driving and `Esc` quits to the main menu.
 
-The race HUD includes a **stage map** below the stage-progress bar: the full route outline with a start ring and finish diamond, a live arrow for the car's position and heading, and the remaining distance in kilometres.
+The race HUD includes a **road-ahead minimap** below the stage-progress bar. It no longer shows the whole circuit: the map is heading-up, zoomed to the road around the car, and eases its look-ahead to frame the next real corner (entry through exit) with an orange ribbon and a left/right chevron; closer bends zoom in, distant bends fall back to a local straight window, and the finish diamond appears when it enters view. The car arrow sits near the bottom centre with its lane offset, and the remaining distance stays in kilometres.
+
+**Cockpit windscreen:** in cockpit view the front canopy glass is drawn as a real depth-tested layer. A faint sky reflection and light road film keep the glass readable; stage dirt adds dust, lower-edge grime, spray specks and (on snow) slush. Hard barrier/tree impacts add up to three kinked crack chips outside the driver's central sightline, with a dark refraction halo and bright hairline; soft contacts, scrapes and landings do nothing, stage start/retry clears them, and leaving the cockpit/Photo Mode shows the normal exterior glass. **Settings → Driving → Windscreen dirt & cracks** turns the dirt/cracks off while keeping the clean film.
 
 <a id="accessibility" name="accessibility"></a>
 
@@ -183,7 +186,7 @@ Stage benchmarks (gold / silver / bronze):
 | Forêt des Brumes | 03:16.00 | 03:42.00 | 04:10.00 |
 | Nuit de Givre | 03:45.00 | 04:15.00 | 04:50.00 |
 
-**Settings:** language, fullscreen, graphics quality (Low / Balanced / High / Ultra), dynamic resolution, FOV, camera shake, gearbox (automatic / manual sequential), default camera, ghost toggle, gamepad vibration on/off and three audio volumes; each circuit's day/night choice is made in the garage and kept with the settings. Settings, records and championship progress persist in `localStorage`; ghosts are stored in the `rallye-ghosts` IndexedDB database.
+**Settings:** language, fullscreen, graphics quality (Low / Balanced / High / Ultra), dynamic resolution, FOV, camera shake, gearbox (automatic / manual sequential), default camera, windscreen dirt & cracks on/off, ghost toggle, gamepad vibration on/off and three audio volumes; each circuit's day/night choice is made in the garage and kept with the settings. Settings, records and championship progress persist in `localStorage`; ghosts are stored in the `rallye-ghosts` IndexedDB database.
 
 ---
 
@@ -207,7 +210,7 @@ Stage benchmarks (gold / silver / bronze):
 - **Particles and weather:** soft billboard pools for gravel roost, dust plumes, snow spray, tyre smoke, wet-road mist, landing bursts and chips; world-anchored snowfall and sunlit dust motes wrapped around the camera, so flakes and motes stream past opposite to the car's motion (relative velocity = wind drift − camera velocity) and fly past faster the quicker the car drives.
 - **Post-processing:** soft-threshold bloom (four-level downsample/upsample chain), SSR composite, ACES tonemap, gamma, saturation/contrast/warmth grading, cool shadow tint, vignette, speed-based radial blur, film grain and a final FXAA pass.
 - **Adaptive quality:** four presets plus dynamic internal resolution. A slow window shrinks the scale after two consecutive readings below ~52 fps; three consecutive readings above ~58 fps raise it by 0.05 (within preset bounds). The render targets clamp at ~5.2M internal pixels.
-- **UI:** HTML/CSS overlay (crisp at any DPR) with self-hosted Barlow Condensed / Barlow / IBM Plex Mono fonts, live 3D stage backdrops behind title/garage/results cards, and a full HUD (timer, progress, sector label, stage minimap with route outline, start/finish markers, live car position/heading and remaining kilometres, co-driver pacenotes, speed/gear/RPM, countdown, finish banner).
+- **UI:** HTML/CSS overlay (crisp at any DPR) with self-hosted Barlow Condensed / Barlow / IBM Plex Mono fonts, live 3D stage backdrops behind title/garage/results cards, and a full HUD (timer, progress, sector label, heading-up road-ahead minimap that zooms to the next corner with an accent ribbon, direction badge, live car/lane marker and remaining kilometres, co-driver pacenotes, speed/gear/RPM, countdown, finish banner).
 
 ---
 
@@ -234,7 +237,7 @@ Automated scenarios in `tests/physics.test.ts` cover acceleration and shifting f
 
 ## 🔊 Audio
 
-Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics + sub oscillator, rpm/load-dependent low-pass, intake/exhaust pulse noise, turbo whistle, tyre/surface noise that changes between tarmac, gravel and snow and rises with slip, wind, gear-shift and blow-off bursts, collision/landing thumps, countdown beeps, finish chime, a quiet generative pad, plus a two-layer roadside crowd ambience bed (swells near barriers, start and finish) and filtered-noise `crowdCheer` swells on GO, crowd passes and stage finish. Audio starts after the first user gesture (browser autoplay policy); master, SFX and music volumes are persisted. Engine and effects are silenced in menus, paused to 18% under the pause overlay, and music ducks during a race.
+Fully procedural Web Audio (`src/audio.ts`): layered saw/square engine harmonics + sub oscillator, rpm/load-dependent low-pass, intake/exhaust pulse noise, turbo whistle, tyre/surface noise that changes between tarmac, gravel and snow and rises with slip, wind, gear-shift and blow-off bursts, collision/landing thumps, countdown beeps, finish chime, a quiet generative pad, plus a two-layer roadside crowd ambience bed (swells near barriers, start and finish) and filtered-noise `crowdCheer` swells on GO, crowd passes and stage finish. **Stage ambience** layers on top from `ambientProfile(stage, night)`: a slow gusting environmental wind bed (strongest on snow, moderate on alpine, gentle in forest), scheduled synthesized bird phrases by day on alpine/forest (rare on snow, none at night), sparse soft cricket trills on alpine/forest nights, and formant-filtered spectator yells near crowds scaled by `crowdLevel`; see `Game.audio.ambienceDebug()` for live state/counters. Audio starts after the first user gesture (browser autoplay policy); master, SFX and music volumes are persisted. Engine and effects are silenced in menus, paused to 18% under the pause overlay, and music ducks during a race.
 
 ---
 
@@ -252,13 +255,14 @@ src/i18n.ts                complete English / French dictionary
 src/storage.ts             settings, records, championship, IndexedDB ghosts
 src/input.ts               keyboard + gamepad mapping, photo controls, rumble actuator plumbing
 src/rumble.ts              pure off-road/impact → dual-rumble mapping with one-pulse collision latch
-src/audio.ts               WebAudio synthesis engine
-src/config.ts              car/stage/quality/environment definitions, night environments and benchmarks
+src/windshield.ts          pure cockpit windscreen damage state: hard-hit threshold, cooldown latch, sightline-safe chip placement, 3-chip cap
+src/audio.ts               WebAudio synthesis engine + stage ambience profiles (wind, birds, crickets, crowd yells)
+src/config.ts              car/stage/quality/environment definitions, night environments, per-car windscreen bounds and benchmarks
 src/track.ts               deterministic stage generation, heightfield, surface queries, barriers, pacenotes
 src/world.ts / src/geometry.ts  terrain/road meshes (384-cell cliff-sculpted terrain, ragged 15-column road border with under-terrain shoulder skirt), procedural trees/rocks/grass, crowd poses incl. black-camera photographers, start/finish and barrier crowds, night end-only sets, flashes, flags, guardrails, chalets, gantries, banner atlas meshes
 src/physics.ts             vehicle dynamics
 src/autopilot.ts           verification/demo driver with unstick recovery
-src/render/renderer.ts     WebGPU device, layouts, pipelines (incl. crowd & flash billboards), passes, readback, adaptive-resolution target manager
+src/render/renderer.ts     WebGPU device, layouts, pipelines (crowd, flashes, cockpit windscreen), passes, frame-uniform tail for windscreen impacts, readback, adaptive-resolution target manager
 src/render/camera.ts       chase / bonnet / cockpit rig, stabilised first-person mount, dynamic shake, rear-view mirror camera
 src/render/particles.ts    particle pool
 src/render/shaders/*.wgsl  WGSL modules (20 files: common, sky, terrain, road, prop, crowd, flash, car, mirror, particles, weather, shadow, SSR, bloom, composite, FXAA)
@@ -266,7 +270,7 @@ src/gpu/textures.ts        procedural texture layers, mip generation, banner atl
 src/gpu/gltf.ts            minimal GLB parser/loader + procedural fallback car
 public/models/*.glb        original Blender-authored cars (+ cars.json contract metadata)
 assets_src/blender/        generator scripts, .blend sources and GLB inspector for the cars
-tests/                     Vitest suites (36 tests: physics, track/world incl. crowds/photographers/flashes/night ends, cliff relief/road alignment, tileable rock layers, autopilot, glTF, camera/cabin, day/night + off-road/collision rumble, results/championship + translations) + helpers
+tests/                     Vitest suites (41 tests: physics, track/world incl. crowds/photographers/flashes/night ends, cliff relief/road alignment, tileable rock layers, autopilot, glTF, camera/cabin, day/night + off-road/collision rumble + ambience profiles, cockpit windscreen damage/config/mesh fit, results/championship + translations) + helpers
 .github/workflows/ci.yml     GitHub Actions CI: npm ci → npm test → npm run build (Node 22)
 .github/workflows/pages.yml  GitHub Pages deploy: same build, publishes dist/ to niuqsoj.github.io/rallye/
 tools/serve.mjs            production static server (dist/, optional port, --auto)
@@ -290,7 +294,7 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### 🧪 Automated tests and build
 
 - `npm ci` — clean install from the synchronized `package-lock.json` passes; runtime dependencies are only the self-hosted Fontsource packages, with zero production audit findings.
-- `npm test` — **7 files, 36 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (3 tests: builds all three worlds and asserts start/finish + route crowds, black-camera photographers matching flash points, night end-only crowd/flash subsets, the photographer mesh, irregular wandering road-border shoulders with an under-terrain outer skirt and core columns matching the banked road plane; a 384-cell heightfield with steep cliff cells and road-centre height accuracy; and five tileable terrain texture layers with distinct strata/cliff rock), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity), `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera) and `features.test.ts` (6 tests: dark readable night environments for all three circuits, plus rumble: silent on-road, off-road speed/roughness scaling, collision threshold/burst, one pulse per contact latch and 0..1 clamping) and `results.test.ts` (10 tests: stage/final medal boundaries, tie-tolerant new-best, championship targets/totals, immutable progress/snapshot cloning, results builders, EN/FR non-empty copy + matching placeholders and literal `t('key')` coverage). Runs in ~21 s locally; the autopilot suite is the slowest.
+- `npm test` — **8 files, 41 tests, all passing** (Vitest): `physics.test.ts` (10 tests, including eager turn-in/rear slip, prompt automatic/manual reverse and model-frame grounding), `track.test.ts` (3 tests: builds all three worlds and asserts start/finish + route crowds, black-camera photographers matching flash points, night end-only crowd/flash subsets, the photographer mesh, irregular wandering road-border shoulders with an under-terrain outer skirt and core columns matching the banked road plane; a 384-cell heightfield with steep cliff cells and road-centre height accuracy; and five tileable terrain texture layers with distinct strata/cliff rock), `autopilot.test.ts` (all nine stage/car combinations, asserting finish, zero off-road and one initial reset), `gltf.test.ts` (GLB integrity), `camera.test.ts` (5 tests: per-car eye/bonnet/mirror anchors, steering-column axis, open hull with real headliner and no runtime cut buffer, stabilised fixed straight-ahead mount, bounded dynamic shake disabled at 0, rear-view mirror camera), `features.test.ts` (7 tests: dark readable night environments for all three circuits; rumble silent on-road, off-road speed/roughness scaling, collision threshold/burst, one pulse per contact latch and 0..1 clamping; stage ambience profiles for day/night birds, crickets, wind and voices), `windshield.test.ts` (4 tests: hard-hit threshold/strength scaling/cooldown latch, three-chip cap + sightline/spacing constraints across all cars and deterministic reset, plus config bounds matching the parsed GLB windscreen band and rejecting side glass) and `results.test.ts` (10 tests: stage/final medal boundaries, tie-tolerant new-best, championship targets/totals, immutable progress/snapshot cloning, results builders, EN/FR non-empty copy + matching placeholders and literal `t('key')` coverage). Runs in ~25 s locally; the autopilot suite is the slowest.
 - `npm run build` — `tsc --noEmit` + Vite production build, passing; output in `dist/` (~5.6 MB including the three car GLBs and local fonts; ~333.8 KB JS / 108.3 KB gzip, ~57.7 KB CSS / 10.2 KB gzip).
 - **GitHub Actions CI** (`.github/workflows/ci.yml`) runs `npm ci`, `npm test` and `npm run build` on Node 22 for pushes to `main` and pull requests; the initial push passed in 43 s (run `52586118987`).
 - **GitHub Pages** (`.github/workflows/pages.yml`) runs tests + build and deploys `dist/` on every push to `main` (first deploy run `52605432159`). The live site [niuqsoj.github.io/rallye](https://niuqsoj.github.io/rallye/) was checked in real Windows Chrome 159 (NVIDIA Ampere, `software: false`): the title screen went live (`window.__rallye.ready`), all requests returned 200 from the `/rallye/` subpath (JS/CSS, fonts, the three `models/*.glb`), and the only console message was the known `powerPreference` warning.
@@ -301,6 +305,12 @@ Total car geometry is ~152k triangles across the three GLBs (49–53k each, whee
 ### 🌐 Real-browser verification
 
 Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP server / `wsl-chrome-bridge` with a real **NVIDIA Ampere** adapter (`vendor: nvidia`, `architecture: ampere`, `software: false`), following the `chrome-webgpu-verify` workflow. No page exceptions and no WebGPU validation errors; the only console message is Chrome's known `powerPreference` warning on Windows.
+
+**Latest pass — cockpit windscreen, road-ahead minimap (#17), stage ambience (#18) (served at `http://localhost:8093/`, real Windows Chrome 159, NVIDIA Ampere, `software: false`):**
+
+- **Cockpit windscreen:** the canopy glass is drawn only in cockpit view through `pCarWindshield` (`fsWindshield` in `car.wgsl`), clipped to the front screen by per-car `clipZ/clipY` + a forward/up local-normal test, and composited last (after particles/weather/flashes) so pillars, header, dash, mirror and wipers depth-occlude it naturally. Clean film + dust/spray/snow slush build from shared `race.dirt`; hard barrier/tree hits (`collisionHard`) add up to three kinked hairline chips outside the driver sightline (0.4 s cooldown latch, strength from impulse), cleared on stage retry; toggle in Settings → Driving. Verified in real Chrome on Aigle (alpine day clean/dirty/night and real barrier hit: one impact at (−0.355, 1.251), strength 1; chase view shows normal glass; retry clears), Nord (forest day) and Vif (snow day, dark refraction halo keeps cracks legible against white snow), with no artifacts at the A-pillars or on the mirror/dash/wipers. Settings toggle verified in EN/FR (`#set-windshieldFx`, `aria-checked`, focus retained, background `inert`, persisted to `localStorage`, setting off hides dirt/cracks while clean film stays). 59.95 fps avg / 16.8 ms p95 / max 17 ms at High, alpine day, cockpit, autopilot with dirt 0.8 + three impacts, window foreground, 2013×1263 internal, renderScale 1.0 with one 0.95→1.00 up-step; console clean apart from `powerPreference`.
+- **Road-ahead minimap (#17):** the full-circuit outline is replaced by a heading-up local canvas: look-ahead eases (frame-rate independent) to include the next real corner's exit +26 m, zooms out laterally for hairpins, highlights the corner entry→exit in orange, places a direction chevron at the apex, draws the road as a dark-cased ribbon, shows start/finish when in range and keeps the live car arrow with lane offset near the bottom. Verified in Chrome at Alpine (approaching a left 4: orange corner ribbon, left chevron, car arrow, 3.3 km remaining), at night and in French (`ROUTE À VENIR`, localized canvas ARIA, non-empty canvas, updates with the car); canvas grew to `clamp(112px, 15vh, 164px)`.
+- **Stage ambience (#18):** `ambientProfile(stage, night)` drives an extra slow gusting wind bed (snow strongest, alpine mid, forest gentle), synthesized day birds on alpine/forest (rare on snow, none at night), sparse night crickets on alpine/forest (none on snow), and formant-filtered spectator yells near crowds on top of the existing crowd bed. Real Chrome `AudioContext` reached `running`: alpine day scheduled birds and yells at the start-line crowd, alpine night added crickets and no birds, snow day only occasional birds with strongest wind; console clean. Counts/profiles are inspectable via `__game.audio.ambienceDebug()`; audio output itself was verified through graph scheduling/counters, not by listening.
 
 **Fixes branch — upload/renderer/HUD refactor pass (served at `http://localhost:8117/`, real Windows Chrome 159, NVIDIA Ampere, `software: false`):**
 
@@ -347,7 +357,7 @@ Verified in Windows **Chrome 159** through the global `chrome-devtools` MCP serv
 - **Snow direction (#1):** `weather.wgsl` wraps flakes and dust motes around the camera with the camera position subtracted, so relative motion equals wind drift minus camera velocity. At 28 m/s along the drift axis the old `+cam` form gave +29.35 m/s forward relative motion; the fixed form gives −26.65 m/s (flakes stream backwards past the car, faster the quicker it drives). Snow-stage cockpit/chase screenshots show the corrected snowfall with no shader or validation errors.
 - **Esc back navigation (#2):** verified in real Chrome with keyboard events: `Esc` in a race pauses, a second `Esc` returns to the title (`screen: 'title'`, `paused: false`), `P` resumes from pause; `Esc` exits the garage and results screens to the title; Settings closes on `Esc`, Photo Mode returns to pause on `Esc`. The pause card shows the new `P · resume — Esc · main menu` / `P · reprendre — Échap · menu principal` hint.
 - **Interior rear-view mirror (#3):** verified in cockpit view on all three cars (Aigle on alpine, Nord on snow at 16:10 and 4:3, Vif on forest at 4:3): rounded dark bezel, stem and live flipped rear view with no clipping or occlusion. Photo Mode entered from a cockpit session renders the exterior car with no mirror overlay, and chase/bonnet views never draw it. `camera.test.ts` now also asserts the `views.mirror` anchors and `buildMirrorCamera` (rear-facing, slightly downward).
-- **Stage minimap (#4):** the HUD map panel renders the cached route outline with start ring, finish diamond and live car arrow; the canvas changes as the car advances (`simulate(6)`), the remaining-km text decreases, and the header/ARIA label switch between `CARTE` / `STAGE MAP` and their French/English descriptions. It hides with the HUD in Photo Mode.
+- **Stage minimap (#4; superseded by road-ahead minimap #17 above):** the original HUD map panel rendered the cached full-route outline with start ring, finish diamond and live car arrow; the canvas changed as the car advanced (`simulate(6)`), the remaining-km text decreased, and the header/ARIA label switched between `CARTE` / `STAGE MAP` and their French/English descriptions. It hid with the HUD in Photo Mode. The canvas hide/rebuild behaviour is retained by the new local map.
 - **Performance with the mirror pass:** cockpit, alpine, autopilot, High, window foreground, 8 s (480 frames): **59.95 fps avg / 16.9 ms p95**, 2003×1128 internal (`1602×902` viewport at 1.25 DPR), renderScale 1.0, `adaptiveSteps: []`; adapter `nvidia` / `ampere`, `software: false`. Console messages: only the known `powerPreference` warning.
 
 **Cabin / handling pass (previous build, served at `http://localhost:8117/`):**
@@ -388,6 +398,7 @@ Real Windows Chrome 159, RTX 3050 Ti Laptop via WebGPU, 60 Hz display (vsync), g
 | Col de l'Aigle (autopilot, chase, ragged road border, issue #16 build) | High | 1.00 → 2005×1258 | 59.95 | 16.9 ms |
 | Col de l'Aigle (autopilot, chase, cliff relief + rock material, cliff pass build) | High | 0.95 → 1.00 → 2008×1258 (up-step at 3.3 s) | 59.95 | 16.9 ms |
 | Col de l'Aigle / Mistwood / Nuit de Givre (autopilot, chase, optimised cliff shader, `fixes`) | High | 0.95 → 1.00 → 2010×1263 (up-step at 3.3 s, no down-steps) | 59.95 | 16.8 ms |
+| Col de l'Aigle (autopilot, cockpit, dirt 0.8 + 3 windscreen impacts, #17/#18 pass) | High | 0.95 → 1.00 → 2013×1263 (up-step at 3.3 s) | 59.95 | 16.8 ms |
 | Col de l'Aigle (autopilot) | Ultra | 1.00 → steps up to 1.05, 1.10 (1983×1240) | 59.95 | 16.9 ms |
 
 HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/software adapters default to the Balanced preset; dynamic resolution can drop the internal scale to 0.65 (High), 0.6 (Balanced) or 0.5 (Low) while the HUD stays sharp. Because `powerPreference` is ignored on Windows, Chrome must be set to High performance in Windows Graphics settings for the dGPU to be used on hybrid laptops.
@@ -403,6 +414,8 @@ HUD is DOM, so it does not add to GPU frame cost. On first visit, non-discrete/s
 - Cockpit and bonnet views are verified from the driver seat on all three cars; the interior rear-view mirror is live in cockpit view but fixed (it cannot be adjusted), the exterior door mirrors are static geometry, and a head-look camera is not implemented.
 - Cars, liveries, sponsors, stages and sound are original and fictional; no real manufacturers or brands are represented.
 - The test API `start({ ghost })` mutates the in-memory `settings.ghost` value for that session; the Settings UI persists it to `localStorage`.
+- **Windscreen dirt and cracks are cockpit-only** (by design): chase, bonnet and Photo Mode show the unchanged exterior glass, and impacts reset with the stage rather than persisting. Off disables dirt/cracks but keeps the faint clean-glass film. Cracks are seeded procedural hairlines, not a physics simulation, and stay outside the driver's sightline.
+- **Stage ambience is fully synthesised** (filtered-noise wind, oscillator bird/cricket calls, formant-filtered crowd yells), so it suggests birds, wind and distant voices rather than reproducing recorded wildlife or speech. Crickets/birds depend on stage and time of day as listed above.
 - Clear `localStorage` and the `rallye-ghosts` IndexedDB database (or use a fresh origin/profile) for a clean first-run state; the bridge Chrome profile may keep previous test records.
 - `npm audit --omit=dev` reports zero production vulnerabilities. `npm audit` still flags dev-only advisories in the Vitest 3.x toolchain (`tinypool`, `@vitest/mocker`); fixing them requires a major Vitest upgrade and is intentionally left out of the release build.
 
@@ -435,7 +448,7 @@ The first ten were captured from the production build on the real-GPU Chrome ses
 ```js
 __rallye.ready                 // true once the title scene is live
 __rallye.info()                // adapter fields, format, canvas/internal size, settings, language, screen, gamepad
-__rallye.state()               // screen, race phase, telemetry summary, timeOfDay, gamepadRumble/haptics/rumble, results, championship, ghost info
+__rallye.state()               // screen, race phase, telemetry summary, timeOfDay, gamepadRumble/haptics/rumble, windshieldFx + windshield {dirt, impacts}, results, championship, ghost info
 __rallye.perf()                // samples, fpsAvg/fpsMin, frameMsAvg/P95, renderScale, adaptiveSteps, adapter
 __rallye.resetPerf()
 __rallye.start({ mode, stage, car, livery, difficulty, ghost, autopilot, skipCountdown, testInput, timeOfDay })

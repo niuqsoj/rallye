@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { STAGES, STAGE_ORDER, stageEnv } from '../src/config';
+import { ambientProfile } from '../src/audio';
 import {
   computeRumble, createRumbleMemory, updateRumble, RUMBLE_PULSE_DURATION, RUMBLE_COLLISION_THRESHOLD,
   type RumbleInput,
@@ -131,5 +132,26 @@ describe('gamepad rumble mapping', () => {
     const nan = computeRumble({ ...base, speed: NaN, collision: NaN, landing: NaN, onRoad: false });
     expect(Number.isFinite(nan.strong)).toBe(true);
     expect(Number.isFinite(nan.weak)).toBe(true);
+  });
+});
+
+describe('procedural stage ambience profiles', () => {
+  it('gives daytime alpine/forest birds, keeps snow wind-led and swaps birds for crickets at night', () => {
+    const alpineDay = ambientProfile('alpine', false);
+    const forestDay = ambientProfile('forest', false);
+    const snowDay = ambientProfile('snow', false);
+    expect(alpineDay.birds).toBeGreaterThan(0.5);
+    expect(forestDay.birds).toBeGreaterThan(alpineDay.birds);
+    expect(snowDay.birds).toBeLessThan(0.2);
+    expect(snowDay.wind).toBeGreaterThan(alpineDay.wind);
+    expect(alpineDay.wind).toBeGreaterThan(forestDay.wind);
+    for (const stage of ['alpine', 'forest', 'snow'] as const) {
+      const night = ambientProfile(stage, true);
+      expect(night.birds).toBe(0);
+      expect(night.voices).toBe(1);
+      expect(night.wind).toBeGreaterThan(ambientProfile(stage, false).wind);
+      if (stage === 'snow') { expect(night.crickets).toBe(0); expect(night.wind).toBeGreaterThan(alpineDay.wind); }
+      else expect(night.crickets).toBeGreaterThan(0);
+    }
   });
 });

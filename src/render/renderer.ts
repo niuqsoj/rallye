@@ -11,6 +11,7 @@ import {
 } from '../gpu/textures';
 import { buildMirrorCamera, type CameraState } from './camera';
 import type { ParticleSystem } from './particles';
+import type { WindshieldImpact } from '../windshield';
 
 import commonWgsl from './shaders/common.wgsl?raw';
 import skyWgsl from './shaders/sky.wgsl?raw';
@@ -51,6 +52,8 @@ export interface RenderCar {
   wheels: { steer: number; spin: number }[];
   /** Per-wheel visual suspension travel along model +Y in metres (GLB order FL, FR, RL, RR). */
   travel?: number[];
+  /** Cockpit windscreen clip in model space: local Z and Y minima selecting the front screen from the canopy glass. */
+  windshieldClip?: [number, number];
 }
 
 export interface RenderFrame {
@@ -78,6 +81,10 @@ export interface RenderFrame {
   interiorView?: boolean;
   /** Interior rear-view mirror anchors (model space); set only while rendering the cockpit view. */
   mirror?: { anchor: V3; eye: V3 } | null;
+  /** Accumulated windscreen impacts (cockpit view only; absent/empty = clean glass). */
+  windshield?: readonly WindshieldImpact[] | null;
+  /** False disables windscreen dirt/cracks while keeping the clean glass film. */
+  windshieldFx?: boolean;
   /** True when the stage is running at night (drives particle/weather/sky night grading). */
   night?: boolean;
 }
@@ -113,7 +120,7 @@ interface WorldGpu {
   flashesEnds: { gpu: GPUInstances; count: number } | null;
   bannerBG: GPUBindGroup;
 }
-interface CarDrawState { opaque: Draw[]; glass: Draw[]; ghost: Draw[]; partKinds: Map<GpuCarPart, CarMatKind> }
+interface CarDrawState { opaque: Draw[]; glass: Draw[]; windshield: Draw[]; ghost: Draw[]; partKinds: Map<GpuCarPart, CarMatKind> }
 
 const TYPE_ID: Record<string, number> = { alpine: 0, forest: 1, snow: 2 };
 
@@ -242,6 +249,7 @@ export class Renderer {
   private pFlash!: GPURenderPipeline;
   private pCarOpaque!: GPURenderPipeline;
   private pCarGlass!: GPURenderPipeline;
+  private pCarWindshield!: GPURenderPipeline;
   private pCarGhost!: GPURenderPipeline;
   private pMirror!: GPURenderPipeline;
   private pParticle!: GPURenderPipeline;
@@ -606,6 +614,12 @@ export class Renderer {
       fragment: { module: modules.car, entryPoint: 'fsGlass', targets: colorTransparent(alphaBlend) },
       primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: depthTransparent,
     });
+    this.pCarWindshield = make({
+      label: 'car-windshield', layout: objLayouts,
+      vertex: { module: modules.car, entryPoint: 'vs', buffers: [layoutCar] },
+      fragment: { module: modules.car, entryPoint: 'fsWindshield', targets: colorTransparent(premulBlend) },
+      primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: depthTransparent,
+    });
     this.pCarGhost = make({
       label: 'car-ghost', layout: objLayouts,
       vertex: { module: modules.car, entryPoint: 'vs', buffers: [layoutCar] },
@@ -932,9 +946,9 @@ export class Renderer {
     return s * 256;
   }
 
-  private buildCarDraws(car: RenderCar, ghost: boolean, cockpit = false): { opaque: Draw[]; glass: Draw[]; ghost: Draw[] } {
+  private buildCarDraws(car: RenderCar, ghost: boolean, cockpit = false): CarDrawState {
     const gpu = this.carModels.get(car.modelId);
-    const out = { opaque: [] as Draw[], glass: [] as Draw[], ghost: [] as Draw[] };
+    const out: CarDrawState = { opaque: [], glass: [], windshield: [], ghost: [], partKinds: new Map() };
     if (!gpu) return out;
     const carWorld = m4fromRT(car.q, car.p);
     for (const gp of gpu.parts) {
@@ -986,13 +1000,20 @@ export class Renderer {
         default: dirtResp = 0.45; break;
       }
       // Cockpit (first-person) mode for the player's car:
-      // - skip its glass shell so the view isn't covered by the dark tinted canopy,
+      // - draw the canopy glass through pCarWindshield, where fsWindshield clips it to
+      //   the front windscreen and adds dust/spray/cracks (the full dark-tinted shell is
+      //   never drawn over the cockpit view). clipZ/clipY arrive in obj.extra.xy;
       // - lift cabin material albedos (interior / steering-wheel nodes) and let car.wgsl
       //   add a cabin fill light (obj.extra.w = 1) plus matte underside shading on any
       //   remaining back faces (obj.extra.z = 2 marks cabin parts). The hulls are open
       //   over the cabin in the GLBs, so the full exterior body mesh is used as-is.
       if (cockpit) {
-        if (mat.kind === 'glass') continue;
+        if (mat.kind === 'glass') {
+          const clip = car.windshieldClip ?? [0.3, 0.9];
+          const slot = this.allocSlot(modelM, [col[0], col[1], col[2], 1], [rough, metal, emis, 0], [clip[0], clip[1], 0, 0]);
+          out.windshield.push({ mesh: gp.mesh, slot });
+          continue;
+        }
         if (part.cabin) {
           const lift = mat.kind === 'chrome' ? 1.05 : mat.kind === 'decal' ? 1.4 : mat.kind === 'trim' ? 1.2
             : mat.kind === 'interior' ? 1.25 : mat.kind === 'secondary' ? 0.85 : 1.0;
@@ -1049,10 +1070,10 @@ export class Renderer {
       const wind = inst.set.kind === 'grass' ? 0.42 : inst.set.kind === 'pine' ? 0.85 : inst.set.kind === 'birch' ? 0.95 : 0.1;
       inst.slot = this.allocSlot(ident, [1, 1, 1, 1], [0.8, 0, 0, 0], [wind, 0, 0, 0]);
     }
-    const carDraws: { opaque: Draw[]; glass: Draw[]; ghost: Draw[] } = { opaque: [], glass: [], ghost: [] };
+    const carDraws: { opaque: Draw[]; glass: Draw[]; windshield: Draw[]; ghost: Draw[] } = { opaque: [], glass: [], windshield: [], ghost: [] };
     if (frame.car) {
       const d = this.buildCarDraws(frame.car, false, !!frame.interiorView);
-      carDraws.opaque = d.opaque; carDraws.glass = d.glass;
+      carDraws.opaque = d.opaque; carDraws.glass = d.glass; carDraws.windshield = d.windshield;
     }
     if (frame.ghost) {
       const d = this.buildCarDraws(frame.ghost, true);
@@ -1124,6 +1145,16 @@ export class Renderer {
         F[212 + i * 4 + 3] = 0;
       }
     }
+    // Cockpit windscreen effects: up to three impacts (local x, y, strength, seed)
+    // in the spare frame-uniform tail, plus an enabled flag (dirt comes from carPosDirt.w).
+    const wImpacts = frame.interiorView && frame.windshield ? frame.windshield : [];
+    for (let i = 0; i < 3; i++) {
+      const imp = wImpacts[i];
+      const base = 236 + i * 4;
+      if (imp) { F[base] = imp.x; F[base + 1] = imp.y; F[base + 2] = imp.strength; F[base + 3] = imp.seed; }
+      else { F[base] = 0; F[base + 1] = 0; F[base + 2] = 0; F[base + 3] = 0; }
+    }
+    F[248] = frame.windshieldFx === false ? 0 : 1; F[249] = 0; F[250] = 0; F[251] = 0;
     device.queue.writeBuffer(this.frameBuffer, 0, F as any, 0, FRAME_FLOATS);
     if (mirrorCam) {
       // Rear-view frame: own camera matrices/size, shadows disabled (reuses the main shadow
@@ -1302,7 +1333,7 @@ export class Renderer {
     pass: GPURenderPassEncoder,
     frame: RenderFrame,
     world: WorldGpu,
-    carDraws: { opaque: Draw[]; glass: Draw[]; ghost: Draw[] },
+    carDraws: { opaque: Draw[]; glass: Draw[]; windshield: Draw[]; ghost: Draw[] },
     slots: { terrain: number; road: number; props: number; banner: number; crowd: number; snow: number; dust: number },
     mirrorSlots: { bezel: number; glass: number; stem: number } | null,
     pCount: number,
@@ -1423,6 +1454,17 @@ export class Renderer {
       pass.setPipeline(this.pFlash);
       pass.setVertexBuffer(0, flash.gpu.vb);
       pass.draw(6, flash.count);
+    }
+    // Cockpit windscreen: drawn last so dust/cracks sit on the glass in front of
+    // weather, particles and flashes, while the opaque depth buffer still lets
+    // pillars, headliner, dashboard, mirror and wipers occlude it.
+    if (!mirror && carDraws.windshield.length) {
+      pass.setPipeline(this.pCarWindshield);
+      for (const d of carDraws.windshield) {
+        pass.setBindGroup(1, this.bgObj, [d.slot]);
+        pass.setVertexBuffer(0, d.mesh.vb); pass.setIndexBuffer(d.mesh.ib, 'uint32');
+        pass.drawIndexed(d.mesh.indexCount);
+      }
     }
   }
 

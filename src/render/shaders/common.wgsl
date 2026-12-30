@@ -30,6 +30,10 @@ struct Frame {
   lightPosRange: array<vec4f, 6>,
   lightColorInt: array<vec4f, 6>,
   lightDirType: array<vec4f, 6>, // dir xyz, type (0 off, 1 omni, 2 spot)
+  windshield0: vec4f,      // cockpit impacts: local x, y, strength, seed
+  windshield1: vec4f,
+  windshield2: vec4f,
+  windshieldParams: vec4f, // x = dirt/crack effects enabled
 };
 
 struct Object {

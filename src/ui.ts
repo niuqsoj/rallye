@@ -29,9 +29,10 @@ export class GameUI {
   private toastTimer = 0;
   private settingsScroll = 0;
   private mapCanvas: HTMLCanvasElement | null = null;
-  private mapBg: HTMLCanvasElement | null = null;
-  private mapGeom: { track: Track; w: number; h: number; dpr: number; scale: number; ox: number; oz: number } | null = null;
+  private mapGeom: { track: Track; w: number; h: number; dpr: number } | null = null;
   private mapCtx: CanvasRenderingContext2D | null = null;
+  /** Smoothed look-ahead distance (m) so zooming to the next corner eases instead of snapping. */
+  private mapLook = 0;
   private lastFocusKey = '';
   private cdLights: HTMLElement[] = [];
   private lastCdLights = -1;
@@ -437,94 +438,170 @@ export class GameUI {
 
   // ------------------------------------------------------------------ HUD
   private resetMap() {
-    this.mapBg = null; this.mapGeom = null; this.mapCtx = null;
+    this.mapGeom = null; this.mapCtx = null; this.mapLook = 0;
   }
 
-  /** Render the static stage outline (once per stage/size) into an offscreen canvas. */
-  private buildMap(track: Track, canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
+  /**
+   * Locate the next real corner (non-crest pacenote still ahead or being driven)
+   * and measure where it exits. k > 0 bends toward +X = a left turn (dir -1).
+   */
+  private nextCorner(track: Track, s: number): { dir: -1 | 1; startS: number; apexS: number; endS: number } | null {
+    const ss = track.samples;
+    for (const { note } of track.upcomingNotes(Math.max(0, s - 4), 8)) {
+      if (note.crest) continue;
+      const sign = note.dir < 0 ? 1 : -1;
+      const i0 = Math.max(0, Math.min(ss.length - 1, Math.round(note.s)));
+      let apexS = note.s, peak = 0, endS = Math.min(track.finishS, note.s + 14), calm = 0;
+      for (let i = i0; i < ss.length && i <= i0 + 120 && ss[i].s <= track.finishS; i++) {
+        const bend = ss[i].k * sign;
+        if (i > i0 + 2 && bend > peak) { peak = bend; apexS = ss[i].s; }
+        if (i > i0 + 7 && bend < 1 / 160) {
+          calm++;
+          if (calm >= 5) { endS = ss[i - 3].s; break; }
+        } else calm = 0;
+        endS = ss[i].s;
+      }
+      if (endS > s + 1.5) return { dir: note.dir, startS: note.s, apexS, endS: Math.min(endS, track.finishS) };
+    }
+    return null;
+  }
+
+  /**
+   * Local "roadbook" minimap: heading-up view of the road ahead only. The
+   * look-ahead eases so the next corner and its exit fill the card; at the
+   * start/finish there is no full-stage outline any more.
+   */
+  private updateMap(tel: CarTelemetry, dt = 1 / 60) {
+    const canvas = this.mapCanvas, track = this.game.track;
+    if (!canvas || !track) return;
     const rect = canvas.getBoundingClientRect();
     const w = Math.round(rect.width), h = Math.round(rect.height);
-    if (w < 8 || h < 8) return null;
+    if (w < 8 || h < 8) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     }
-    const ss = track.samples;
-    const i0 = Math.max(0, Math.floor(track.startS) - 6);
-    const i1 = Math.min(ss.length - 1, Math.ceil(track.finishS) + 6);
-    const step = Math.max(1, Math.floor((i1 - i0) / 520));
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = i0; i <= i1; i += step) {
-      const p = ss[i];
-      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
-      minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
-    }
-    const pad = 11;
-    const scale = Math.min((w - pad * 2) / Math.max(1e-3, maxX - minX), (h - pad * 2) / Math.max(1e-3, maxZ - minZ));
-    const ox = (w - (maxX - minX) * scale) / 2 - minX * scale;
-    const oz = (h - (maxZ - minZ) * scale) / 2 - minZ * scale;
-    const bg = document.createElement('canvas');
-    bg.width = canvas.width; bg.height = canvas.height;
-    const b = bg.getContext('2d');
-    if (!b) return null;
-    b.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Route outline: dark halo + paper line.
-    const path = new Path2D();
-    for (let i = i0; i <= i1; i += step) {
-      const p = ss[i]; const px = ox + p.x * scale, py = oz + p.z * scale;
-      if (i === i0) path.moveTo(px, py); else path.lineTo(px, py);
-    }
-    const pe = ss[i1]; path.lineTo(ox + pe.x * scale, oz + pe.z * scale);
-    b.lineJoin = 'round'; b.lineCap = 'round';
-    b.strokeStyle = 'rgba(9, 12, 10, .92)'; b.lineWidth = 5.2; b.stroke(path);
-    b.strokeStyle = 'rgba(244, 239, 227, .92)'; b.lineWidth = 2.4; b.stroke(path);
-    // Start ring.
-    const sp = ss[Math.max(0, Math.min(ss.length - 1, Math.round(track.startS)))];
-    const spx = ox + sp.x * scale, spy = oz + sp.z * scale;
-    b.beginPath(); b.arc(spx, spy, 3.2, 0, Math.PI * 2);
-    b.fillStyle = '#0b0e0c'; b.fill(); b.lineWidth = 1.6; b.strokeStyle = 'rgba(244, 239, 227, .95)'; b.stroke();
-    // Finish marker: accent diamond.
-    const fp = ss[Math.max(0, Math.min(ss.length - 1, Math.round(track.finishS)))];
-    const fpx = ox + fp.x * scale, fpy = oz + fp.z * scale;
-    b.save(); b.translate(fpx, fpy); b.rotate(Math.PI / 4);
-    b.fillStyle = '#ff5a1f'; b.strokeStyle = '#0b0e0c'; b.lineWidth = 1.5;
-    b.fillRect(-3.6, -3.6, 7.2, 7.2); b.strokeRect(-3.6, -3.6, 7.2, 7.2); b.restore();
-    this.mapBg = bg;
-    this.mapGeom = { track, w, h, dpr, scale, ox, oz };
-    this.mapCtx = ctx;
-    return ctx;
-  }
-
-  /** Composite the cached route with the live car marker (position + heading). */
-  private updateMap(tel: CarTelemetry) {
-    const canvas = this.mapCanvas, track = this.game.track;
-    if (!canvas || !track) return;
-    const rect = canvas.getBoundingClientRect();
-    if (this.mapGeom && (this.mapGeom.track !== track || Math.round(rect.width) !== this.mapGeom.w || Math.round(rect.height) !== this.mapGeom.h)) this.resetMap();
+    if (this.mapGeom && (this.mapGeom.track !== track || this.mapGeom.w !== w || this.mapGeom.h !== h || this.mapGeom.dpr !== dpr)) this.resetMap();
     let ctx = this.mapCtx;
-    if (!ctx || !this.mapBg || !this.mapGeom) {
-      this.resetMap();
-      ctx = this.buildMap(track, canvas);
-      if (!ctx || !this.mapBg || !this.mapGeom) return;
+    if (!ctx || !this.mapGeom) {
+      ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      this.mapCtx = ctx;
+      this.mapGeom = { track, w, h, dpr };
     }
-    const geom = this.mapGeom;
+
     const ss = track.samples;
     const si = Math.max(0, Math.min(ss.length - 1, Math.round(tel.s)));
     const sp = ss[si];
-    const cx = sp.x + sp.rx * tel.lateral, cz = sp.z + sp.rz * tel.lateral;
-    const px = geom.ox + cx * geom.scale, py = geom.oz + cz * geom.scale;
-    const ang = Math.atan2(sp.fz, sp.fx);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(this.mapBg, 0, 0);
-    ctx.setTransform(geom.dpr, 0, 0, geom.dpr, 0, 0);
-    ctx.beginPath(); ctx.arc(px, py, 8.5, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255, 90, 31, .22)'; ctx.fill();
-    ctx.save(); ctx.translate(px, py); ctx.rotate(ang);
-    ctx.beginPath(); ctx.moveTo(7.2, 0); ctx.lineTo(-4.6, 4.4); ctx.lineTo(-2.4, 0); ctx.lineTo(-4.6, -4.4); ctx.closePath();
-    ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#0b0e0c'; ctx.lineWidth = 1.4; ctx.lineJoin = 'round';
-    ctx.fill(); ctx.stroke(); ctx.restore();
+    const corner = this.nextCorner(track, tel.s);
+
+    // Target look-ahead: through the next corner's exit plus breathing room, or
+    // a local straight window when the next bend is still far away.
+    let targetLook = 92;
+    if (corner) {
+      const cornerEnd = corner.endS - tel.s;
+      if (cornerEnd > 6 && cornerEnd < 172) targetLook = cornerEnd + 26;
+      else if (cornerEnd >= 172) targetLook = 150;
+    }
+    const toFinish = track.finishS + 8 - tel.s;
+    targetLook = Math.max(34, Math.min(targetLook, toFinish, 196));
+    if (this.mapLook <= 0) this.mapLook = targetLook;
+    else this.mapLook += (targetLook - this.mapLook) * (1 - Math.exp(-Math.max(0, dt) * 3.4));
+    const look = this.mapLook;
+
+    const s0 = Math.max(0, tel.s - 16), s1 = Math.min(ss.length - 1, tel.s + look);
+    const stepM = look < 78 ? 1 : 2;
+    const idx: number[] = [];
+    for (let s = s0; s < s1; s += stepM) idx.push(Math.round(s));
+    idx.push(Math.round(s1));
+    // Heading-up transform: world relative to the car, forward -> up, left -> left.
+    const raw: { x: number; y: number; s: number; hw: number }[] = [];
+    let maxAbsX = 0;
+    for (const i of idx) {
+      const p = ss[i];
+      const dx = p.x - sp.x, dz = p.z - sp.z;
+      const x = -dx * sp.fz + dz * sp.fx;
+      const y = -(dx * sp.fx + dz * sp.fz);
+      if (x > maxAbsX) maxAbsX = x; else if (-x > maxAbsX) maxAbsX = -x;
+      raw.push({ x, y, s: p.s, hw: p.halfWidth });
+    }
+    const ax = w * 0.5, ay = h * 0.74;
+    const topPad = 10;
+    const scaleY = (ay - topPad) / Math.max(24, look + 4);
+    const scaleX = (w * 0.5 - 15) / Math.max(7, maxAbsX);
+    const scale = Math.max(0.25, Math.min(scaleY, scaleX));
+    const proj = (x: number, y: number) => ({ x: ax + x * scale, y: ay + y * scale });
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+
+    // Road ribbon: dark casing + light road surface, so width reads at a glance.
+    const roadW = Math.max(4.6, Math.min(24, 2 * ss[si].halfWidth * scale));
+    const trace = (from: number, to: number) => {
+      ctx!.beginPath();
+      let started = false;
+      for (const p of raw) {
+        if (p.s < from || p.s > to) continue;
+        const q = proj(p.x, p.y);
+        if (!started) { ctx!.moveTo(q.x, q.y); started = true; } else ctx!.lineTo(q.x, q.y);
+      }
+      return started;
+    };
+    if (trace(s0, s1)) {
+      ctx.strokeStyle = 'rgba(9, 12, 10, .94)'; ctx.lineWidth = roadW + 4.5; ctx.stroke();
+      ctx.strokeStyle = 'rgba(244, 239, 227, .92)'; ctx.lineWidth = roadW; ctx.stroke();
+    }
+
+    // Start ring (only visible around the start line).
+    if (track.startS >= s0 - 2 && track.startS <= s1 + 2) {
+      const p = ss[Math.max(0, Math.min(ss.length - 1, Math.round(track.startS)))];
+      const q = proj(-(p.x - sp.x) * sp.fz + (p.z - sp.z) * sp.fx, -((p.x - sp.x) * sp.fx + (p.z - sp.z) * sp.fz));
+      ctx.beginPath(); ctx.arc(q.x, q.y, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#0b0e0c'; ctx.fill(); ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(244, 239, 227, .95)'; ctx.stroke();
+    }
+    // Finish diamond when it is inside the local window.
+    if (track.finishS >= s0 - 2 && track.finishS <= s1 + 2) {
+      const p = ss[Math.max(0, Math.min(ss.length - 1, Math.round(track.finishS)))];
+      const dx = p.x - sp.x, dz = p.z - sp.z;
+      const q = proj(-dx * sp.fz + dz * sp.fx, -(dx * sp.fx + dz * sp.fz));
+      ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#0b0e0c'; ctx.lineWidth = 1.5;
+      ctx.fillRect(-3.6, -3.6, 7.2, 7.2); ctx.strokeRect(-3.6, -3.6, 7.2, 7.2); ctx.restore();
+    }
+
+    // Highlight the upcoming corner: accent ribbon over its entry-to-exit arc and
+    // a direction chevron at the apex (kept inside the canvas).
+    if (corner && corner.endS > s0 && corner.startS < s1) {
+      const c0 = Math.max(s0, corner.startS - 2), c1 = Math.min(s1, corner.endS);
+      if (trace(c0, c1)) {
+        ctx.strokeStyle = 'rgba(9, 12, 10, .85)'; ctx.lineWidth = Math.max(5, roadW * 0.46) + 2; ctx.stroke();
+        ctx.strokeStyle = '#ff5a1f'; ctx.lineWidth = Math.max(3.2, roadW * 0.46); ctx.stroke();
+      }
+      const ap = ss[Math.max(0, Math.min(ss.length - 1, Math.round(corner.apexS)))] ?? ss[si];
+      const dx = ap.x - sp.x, dz = ap.z - sp.z;
+      const q = proj(-dx * sp.fz + dz * sp.fx, -(dx * sp.fx + dz * sp.fz));
+      const bx = Math.max(11, Math.min(w - 11, q.x + (corner.dir < 0 ? 14 : -14)));
+      const by = Math.max(12, Math.min(h - 11, q.y - 7));
+      ctx.beginPath(); ctx.arc(bx, by, 7.6, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(9, 12, 10, .94)'; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = '#ff5a1f'; ctx.stroke();
+      const side = corner.dir < 0 ? -1 : 1;
+      ctx.beginPath();
+      ctx.moveTo(bx - side * 1.8, by - 3.8); ctx.lineTo(bx + side * 2.6, by); ctx.lineTo(bx - side * 1.8, by + 3.8);
+      ctx.strokeStyle = '#f4efe3'; ctx.lineWidth = 1.8; ctx.stroke();
+    }
+    ctx.restore();
+
+    // Car marker: heading is up by construction; lateral offset shows lane position.
+    const shift = Math.max(-roadW * 0.7, Math.min(roadW * 0.7, -tel.lateral * scale));
+    const px = ax + shift, py = ay;
+    ctx.beginPath(); ctx.arc(px, py, 9, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255, 90, 31, .22)'; ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(px, py - 8.2); ctx.lineTo(px + 4.9, py + 5.2); ctx.lineTo(px, py + 2.6); ctx.lineTo(px - 4.9, py + 5.2); ctx.closePath();
+    ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#0b0e0c'; ctx.lineWidth = 1.4; ctx.fill(); ctx.stroke();
   }
 
   renderHudStructure() {
@@ -576,7 +653,7 @@ export class GameUI {
     this.setText('lights', g.envForStage(def.id).headlights ? `● ${t('hud.lights')}` : '');
     // minimap + distance to finish
     this.setText('mapDist', `${Math.max(0, (g.track.finishS - tel.s) / 1000).toFixed(1)} km`);
-    this.updateMap(tel);
+    this.updateMap(tel, dt);
     // speedo
     const kmh = Math.max(0, Math.round(tel.speed * 3.6));
     this.setText('speed', String(kmh));
@@ -829,6 +906,8 @@ export class GameUI {
             <div class="set-row" role="group" aria-labelledby="set-transmission-label"><span class="set-label" id="set-transmission-label">${esc(t('settings.transmission'))}</span>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
             <div class="set-row" role="group" aria-labelledby="set-camera-label"><span class="set-label" id="set-camera-label">${esc(t('settings.camera'))}</span>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
             <div class="set-row"><span class="set-label">${esc(t('garage.ghost'))}</span><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button></div>
+            <div class="set-row"><span class="set-label">${esc(t('settings.windshieldFx'))}</span><button id="set-windshieldFx" class="switch ${s.windshieldFx ? 'on' : ''}" data-setting="windshieldFx" data-value="${s.windshieldFx ? 'off' : 'on'}" role="switch" aria-checked="${s.windshieldFx}" aria-label="${esc(t('settings.windshieldFx'))}"><i></i></button></div>
+            <small class="set-note">${esc(t('settings.windshieldFxNote'))}</small>
             <div class="set-row"><span class="set-label">${esc(t('settings.gamepadRumble'))}</span><button id="set-gamepadRumble" class="switch ${s.gamepadRumble ? 'on' : ''}" data-setting="gamepadRumble" data-value="${s.gamepadRumble ? 'off' : 'on'}" role="switch" aria-checked="${s.gamepadRumble}" aria-label="${esc(t('settings.gamepadRumble'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.gamepadRumbleNote'))}</small>
             <small class="set-note">${esc(t('settings.assists'))}</small>

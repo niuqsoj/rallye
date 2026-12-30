@@ -14,6 +14,8 @@ export interface Settings {
   camera: CameraSetting;
   ghost: boolean;
   gamepadRumble: boolean;
+  /** Cockpit windscreen dust, spray and collision cracks. */
+  windshieldFx: boolean;
   /** Per-circuit time of day chosen in the race menu (persisted). */
   timeOfDay: Record<StageId, TimeOfDay>;
   volumeMaster: number;
@@ -23,7 +25,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   lang: 'auto', quality: 'high', dynamicRes: true, fov: 62, shake: 1.0,
-  transmission: 'auto', camera: 'chase', ghost: true, gamepadRumble: true,
+  transmission: 'auto', camera: 'chase', ghost: true, gamepadRumble: true, windshieldFx: true,
   timeOfDay: { alpine: 'day', forest: 'day', snow: 'day' },
   volumeMaster: 0.8, volumeSfx: 0.85, volumeMusic: 0.42,
 };
@@ -53,6 +55,7 @@ export function loadSettings(): { settings: Settings; existed: boolean } {
       settings: {
         ...DEFAULT_SETTINGS, ...parsed, timeOfDay,
         gamepadRumble: parsed.gamepadRumble !== false,
+        windshieldFx: parsed.windshieldFx !== false,
       },
       existed: true,
     };
