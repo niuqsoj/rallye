@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { STAGES, STAGE_ORDER } from '../src/config';
 import { Track } from '../src/track';
-import { generateWorld, makeCrowdMesh, CROWD_PHOTOGRAPHER_POSE, NIGHT_CROWD_ZONE } from '../src/world';
+import { generateWorld, makeCrowdMesh, CROWD_PHOTOGRAPHER_POSE, NIGHT_CROWD_ZONE, ROAD_COLS } from '../src/world';
 
 describe('track + world generation', () => {
   it('builds all stages', () => {
@@ -50,6 +50,44 @@ describe('track + world generation', () => {
           expect(nearStart || nearFinish).toBe(true);
         }
       }
+      // Road borders: outer shoulder width wanders irregularly on both sides and
+      // dips under the terrain to break the mesh frontier, while the road core
+      // stays on the exact banked physics plane.
+      const C = ROAD_COLS.length;
+      const rv = w.road.vertices;
+      expect(rv.length / 8).toBe(tr.samples.length * C);
+      let maxDevLeft = 0, maxDevRight = 0, minEdge = Infinity, maxEdge = -Infinity;
+      let belowTerrain = 0, edgeCount = 0;
+      for (let i = 0; i < tr.samples.length; i++) {
+        const sm = tr.samples[i];
+        const row = i * C * 8;
+        const xL = rv[row], yL = rv[row + 1], zL = rv[row + 2];
+        const oR = row + (C - 1) * 8;
+        const xR = rv[oR], yR = rv[oR + 1], zR = rv[oR + 2];
+        const latL = (xL - sm.x) * sm.rx + (zL - sm.z) * sm.rz;
+        const latR = (xR - sm.x) * sm.rx + (zR - sm.z) * sm.rz;
+        const nominal = 2.35 * sm.halfWidth;
+        maxDevLeft = Math.max(maxDevLeft, Math.abs(Math.abs(latL) - nominal));
+        maxDevRight = Math.max(maxDevRight, Math.abs(latR - nominal));
+        minEdge = Math.min(minEdge, latL, -latR);
+        maxEdge = Math.max(maxEdge, latL, -latR);
+        edgeCount += 2;
+        if (yL < tr.heightAt(xL, zL) - 0.01) belowTerrain++;
+        if (yR < tr.heightAt(xR, zR) - 0.01) belowTerrain++;
+        // Core road columns at |cf| = 1 and center must match the road plane.
+        for (const cIdx of [4, 7, 10]) {
+          const off = row + cIdx * 8;
+          const cf = ROAD_COLS[cIdx];
+          const expLat = cf * sm.halfWidth;
+          const expX = sm.x + sm.rx * expLat, expZ = sm.z + sm.rz * expLat;
+          expect(Math.hypot(rv[off] - expX, rv[off + 2] - expZ)).toBeLessThan(1e-3);
+          expect(Math.abs(rv[off + 1] - (sm.y + expLat * Math.tan(sm.bank)))).toBeLessThan(1e-3);
+        }
+      }
+      expect(maxDevLeft).toBeGreaterThan(0.3);
+      expect(maxDevRight).toBeGreaterThan(0.3);
+      expect(maxEdge - minEdge).toBeGreaterThan(0.5);
+      expect(belowTerrain / edgeCount).toBeGreaterThan(0.5);
     }
   }, 60000);
 

@@ -335,34 +335,64 @@ function buildTerrainMesh(track: Track): StaticMeshData {
   return { vertices: verts, indices: idx };
 }
 
+/** Lateral columns in multiples of halfWidth: ragged outer shoulders + road core. */
+export const ROAD_COLS = [-2.35, -1.85, -1.48, -1.18, -1.0, -0.67, -0.33, 0, 0.33, 0.67, 1.0, 1.18, 1.48, 1.85, 2.35] as const;
+
 function buildRoadMesh(track: Track): StaticMeshData {
   const ss = track.samples;
   const N = ss.length;
-  // Lateral columns in multiples of halfWidth: shoulders + road core.
-  const colsF = [-1.7, -1.0, -0.5, 0, 0.5, 1.0, 1.7];
+  const colsF = ROAD_COLS;
   const C = colsF.length;
+  const outerMax = 2.35;
+  const outerNormal: [number, number, number] = [0, 1, 0];
+  const edgeSeed = track.def.seed & 0xffff;
   const verts = new Float32Array(N * C * 8);
   const idx = new Uint32Array((N - 1) * (C - 1) * 6);
-  const outerNormal: [number, number, number] = [0, 1, 0];
   let p = 0;
   for (let i = 0; i < N; i++) {
     const s = ss[i];
     const tb = Math.tan(s.bank);
     for (let c = 0; c < C; c++) {
       const cf = colsF[c];
-      const lat = cf * s.halfWidth;
-      const x = s.x + s.rx * lat;
-      const z = s.z + s.rz * lat;
-      let y = s.y + lat * tb;
-      let nx = s.nx, ny = s.ny, nz = s.nz;
-      if (Math.abs(cf) > 1.01) {
-        // shoulder blends down to terrain height at the outer edge
-        y = track.heightAt(x, z) + 0.02;
+      const au = Math.abs(cf);
+      let x: number, z: number, y: number, nx: number, ny: number, nz: number;
+      if (au <= 1.0001) {
+        // Road core stays exactly on the banked road plane (matches physics).
+        const lat = cf * s.halfWidth;
+        x = s.x + s.rx * lat;
+        z = s.z + s.rz * lat;
+        y = s.y + lat * tb;
+        nx = s.nx; ny = s.ny; nz = s.nz;
+      } else {
+        const side = cf < 0 ? -1 : 1;
+        const t = clamp((au - 1) / (outerMax - 1), 0, 1);
+        // Low-frequency bulge + mid/fine erosion makes the shoulder width wander
+        // irregularly along both sides of the road instead of forming a straight edge.
+        const n1 = valueNoise2(s.s * 0.052, side * 3.7 + 1.3, edgeSeed) - 0.5;
+        const n2 = valueNoise2(s.s * 0.155, side * 8.1 + 4.9, edgeSeed + 17) - 0.5;
+        const n3 = valueNoise2(s.s * 0.43, side * 14.3 + 9.1, edgeSeed + 41) - 0.5;
+        const jag = (n1 * 0.9 + n2 * 0.45 + n3 * 0.2) * t * s.halfWidth * 0.62;
+        const lat = cf * s.halfWidth + side * jag;
+        x = s.x + s.rx * lat;
+        z = s.z + s.rz * lat;
+        const th = track.heightAt(x, z);
         track.terrainNormal(x, z, outerNormal);
-        nx = outerNormal[0]; ny = outerNormal[1]; nz = outerNormal[2];
-        if (Math.abs(cf) < 1.5) {
-          y = lerp(s.y + lat * tb, y, (Math.abs(cf) - 1.0) / 0.7 * 0.65);
-        }
+        const roadY = s.y + lat * tb;
+        // Blend down from road crown toward the terrain, then dip the outer skirt
+        // below the heightfield so terrain pokes through irregularly and hides the mesh edge.
+        const blend = smoothstep(0, 1, clamp(t / 0.74, 0, 1));
+        let yy = lerp(roadY, th + 0.015, blend);
+        const lip = smoothstep(0.38, 1, t);
+        const dipNoise = valueNoise2(s.s * 0.33, side * 5.2 + 3.4, edgeSeed + 73);
+        yy -= lip * (0.055 + 0.18 * dipNoise);
+        yy += (valueNoise2(s.s * 0.62, au * 3.1 + side * 6.4, edgeSeed + 11) - 0.5) * 0.085 * t * (1 - lip * 0.55);
+        y = yy;
+        const nb = smoothstep(0, 0.8, t);
+        nx = lerp(s.nx, outerNormal[0], nb);
+        ny = lerp(s.ny, outerNormal[1], nb);
+        nz = lerp(s.nz, outerNormal[2], nb);
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
       }
       verts[p++] = x; verts[p++] = y; verts[p++] = z;
       verts[p++] = nx; verts[p++] = ny; verts[p++] = nz;
