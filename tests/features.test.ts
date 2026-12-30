@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { STAGES, STAGE_ORDER, stageEnv } from '../src/config';
-import { computeRumble, type RumbleInput } from '../src/rumble';
+import {
+  computeRumble, createRumbleMemory, updateRumble, RUMBLE_PULSE_DURATION, RUMBLE_COLLISION_THRESHOLD,
+  type RumbleInput,
+} from '../src/rumble';
 
 const sum = (c: [number, number, number]) => c[0] + c[1] + c[2];
 
@@ -51,43 +54,69 @@ describe('gamepad rumble mapping', () => {
     surface: 'tarmac', onRoad: true, airborne: false, collision: 0, landing: 0,
   };
 
-  it('scales gently with speed and surface roughness', () => {
-    const idle = computeRumble(base);
-    const tarmac = computeRumble({ ...base, speed: 28 });
-    const gravel = computeRumble({ ...base, speed: 28, surface: 'gravel' });
-    const snow = computeRumble({ ...base, speed: 28, surface: 'snow' });
-    const offroad = computeRumble({ ...base, speed: 28, onRoad: false });
-    expect(tarmac.weak).toBeGreaterThan(idle.weak);
-    expect(tarmac.strong).toBeGreaterThan(idle.strong);
-    expect(gravel.weak).toBeGreaterThan(tarmac.weak);
-    expect(snow.weak).toBeGreaterThan(tarmac.weak);
-    expect(offroad.weak).toBeGreaterThan(gravel.weak);
-    expect(gravel.strong).toBeGreaterThan(tarmac.strong);
-    // negative speeds (reverse) use magnitude
-    const reverse = computeRumble({ ...base, speed: -28 });
-    expect(reverse.strong).toBeCloseTo(tarmac.strong, 5);
-    expect(reverse.weak).toBeCloseTo(tarmac.weak, 5);
+  it('stays silent while driving on the road, whatever the surface or events', () => {
+    for (const surface of ['tarmac', 'gravel', 'snow'] as const) {
+      for (const speed of [0, 8, 28, -28, 55]) {
+        const targets = computeRumble({
+          ...base, speed, surface, throttle: 1, brake: 1, handbrake: 1, slipFront: 1.5, slipRear: 1.2, landing: 8,
+        });
+        expect(targets).toEqual({ strong: 0, weak: 0 });
+      }
+    }
   });
 
-  it('reacts to slides, handbrake, landings and collisions', () => {
-    const cruise = computeRumble({ ...base, speed: 24, surface: 'gravel' });
-    const slide = computeRumble({ ...base, speed: 24, surface: 'gravel', throttle: 1, slipFront: 0.7, slipRear: 0.9 });
-    expect(slide.weak).toBeGreaterThan(cruise.weak);
-    expect(slide.strong).toBeGreaterThan(cruise.strong);
-    const handbrake = computeRumble({ ...base, speed: 24, handbrake: 1 });
-    expect(handbrake.weak).toBeGreaterThan(computeRumble({ ...base, speed: 24 }).weak);
-    const landing = computeRumble({ ...base, speed: 24, landing: 8 });
-    expect(landing.strong).toBeGreaterThan(cruise.strong);
-    expect(landing.weak).toBeGreaterThan(cruise.weak);
+  it('rumbles only when off the road, scaling with speed and roughness', () => {
+    const slow = computeRumble({ ...base, speed: 8, onRoad: false });
+    const fast = computeRumble({ ...base, speed: 28, onRoad: false });
+    expect(slow.strong).toBeGreaterThan(0);
+    expect(slow.weak).toBeGreaterThan(0);
+    expect(fast.strong).toBeGreaterThan(slow.strong);
+    expect(fast.weak).toBeGreaterThan(slow.weak);
+    for (const surface of ['tarmac', 'gravel', 'snow'] as const) {
+      const off = computeRumble({ ...base, speed: 24, surface, onRoad: false });
+      expect(off.strong).toBeGreaterThan(0);
+      expect(off.weak).toBeGreaterThan(0);
+    }
+    // reverse uses speed magnitude; airborne over the verge stays silent; stopped is silent
+    const reverse = computeRumble({ ...base, speed: -24, onRoad: false });
+    expect(reverse.strong).toBeCloseTo(computeRumble({ ...base, speed: 24, onRoad: false }).strong, 5);
+    expect(computeRumble({ ...base, speed: 24, onRoad: false, airborne: true })).toEqual({ strong: 0, weak: 0 });
+    expect(computeRumble({ ...base, speed: 0, onRoad: false })).toEqual({ strong: 0, weak: 0 });
+  });
+
+  it('emits a strong burst for a barrier/tree collision and ignores light taps', () => {
     const hit = computeRumble({ ...base, speed: 24, collision: 4200 });
     expect(hit.strong).toBeGreaterThan(0.8);
     expect(hit.weak).toBeGreaterThan(0.5);
-    // airborne removes tyre/surface vibration but keeps the engine alive
-    const airborne = computeRumble({ ...base, speed: 24, surface: 'gravel', airborne: true });
-    const grounded = computeRumble({ ...base, speed: 24, surface: 'gravel' });
-    expect(airborne.weak).toBeLessThan(grounded.weak);
-    expect(airborne.strong).toBeLessThan(grounded.strong);
-    expect(airborne.strong).toBeGreaterThan(0);
+    const tap = computeRumble({ ...base, speed: 24, collision: RUMBLE_COLLISION_THRESHOLD - 1 });
+    expect(tap).toEqual({ strong: 0, weak: 0 });
+  });
+
+  it('plays one collision pulse per contact, not continuously while scraping', () => {
+    const mem = createRumbleMemory();
+    const hitInput: RumbleInput = { ...base, speed: 24, collision: 4200 };
+    const first = updateRumble(mem, hitInput, 1 / 60);
+    expect(first.strong).toBeGreaterThan(0.8);
+    // Continuous collision signal (e.g. scraping along a barrier) must not retrigger.
+    let last = first;
+    for (let i = 0; i < 60; i++) last = updateRumble(mem, hitInput, 1 / 60);
+    expect(last.strong).toBeLessThan(0.05);
+    expect(last.weak).toBeLessThan(0.05);
+    // Pulse is over after its duration, and releasing contact allows a new pulse later.
+    for (let i = 0; i < 30; i++) updateRumble(mem, base, 1 / 60);
+    const again = updateRumble(mem, hitInput, 1 / 60);
+    expect(again.strong).toBeGreaterThan(0.8);
+    // Off-road vibration still shows underneath the pulse.
+    const off = updateRumble(createRumbleMemory(), { ...base, speed: 24, onRoad: false }, 1 / 60);
+    expect(off.strong).toBeGreaterThan(0);
+    expect(off.weak).toBeGreaterThan(0);
+    // First frame of the pulse is the strongest; it decays over RUMBLE_PULSE_DURATION.
+    let decayMem = createRumbleMemory();
+    const start = updateRumble(decayMem, hitInput, 1 / 60);
+    let mid = start;
+    for (let i = 0; i < Math.floor(RUMBLE_PULSE_DURATION * 60 * 0.6); i++) mid = updateRumble(decayMem, base, 1 / 60);
+    expect(mid.strong).toBeLessThan(start.strong);
+    expect(mid.strong).toBeGreaterThan(0);
   });
 
   it('always clamps both motors to 0..1', () => {
@@ -99,7 +128,7 @@ describe('gamepad rumble mapping', () => {
     expect(extreme.weak).toBeLessThanOrEqual(1);
     expect(extreme.strong).toBeGreaterThanOrEqual(0);
     expect(extreme.weak).toBeGreaterThanOrEqual(0);
-    const nan = computeRumble({ ...base, speed: NaN, collision: NaN, landing: NaN });
+    const nan = computeRumble({ ...base, speed: NaN, collision: NaN, landing: NaN, onRoad: false });
     expect(Number.isFinite(nan.strong)).toBe(true);
     expect(Number.isFinite(nan.weak)).toBe(true);
   });

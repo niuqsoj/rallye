@@ -19,8 +19,16 @@ export interface BannerSpec {
   sponsors: [string, string, string];
   numbers: string;
 }
+/** Spectator poses: 0 idle, 1 one arm raised, 2 both arms raised, 3 photographer holding a black camera. */
+export const CROWD_PHOTOGRAPHER_POSE = 3;
+export const CROWD_POSES = 4;
+/** Distance from the start/finish lines that keeps roadside spectators at night. */
+export const NIGHT_CROWD_ZONE = 75;
+
 export interface CrowdSet {
   pose: number;
+  /** True for spectators at the start/finish ends: the only public drawn at night. */
+  ends: boolean;
   /** 12 floats per spectator: x,y,z,scale, yaw,tintR,tintG,tintB, phase,cheer,seed,swayMul */
   data: Float32Array;
   count: number;
@@ -34,6 +42,8 @@ export interface WorldData {
   crowd: CrowdSet[];
   /** Camera flashes near spectators: 4 floats each (x,y,z,phase). */
   flashes: Float32Array;
+  /** Subset of flashes near the start/finish ends; drawn at night instead of `flashes`. */
+  flashesEnds: Float32Array;
   bannerSpec: BannerSpec;
   colliderCount: number;
 }
@@ -242,7 +252,8 @@ export function makeGrassMesh(): PropMeshData {
   return b.build();
 }
 
-/** Low-poly spectator unit mesh (posed as idle / one arm raised / both arms raised).
+/** Low-poly spectator unit mesh (posed as idle / one arm raised / both arms raised /
+ *  photographer holding a black camera up to their face).
  *  Vertex colours: clothing is white and tinted per instance; skin/pants stay fixed.
  *  The old metal slot is repurposed as a tint mask by the crowd shader, and sway
  *  weights drive the arm/hand motion. */
@@ -267,7 +278,18 @@ export function makeCrowdMesh(pose: number): PropMeshData {
     b.cylinder(sh, hand, 0.062, 0.05, 6, cloth, { rough: 0.86, metal: 1, snow: 0, swayA, swayB, cap: false });
     b.box([hand[0], hand[1] + 0.035, hand[2]], 0.095, 0.12, 0.095, skin, { rough: 0.8, metal: 0, snow: 0, sway: swayB });
   };
-  if (pose === 2) {
+  if (pose === CROWD_PHOTOGRAPHER_POSE) {
+    // Both arms bent up in front of the face, holding a black camera pointed at the road.
+    addArm(-1, [-0.13, 1.56, 0.17], 0.25, 0.4);
+    addArm(1, [0.13, 1.56, 0.17], 0.25, 0.4);
+    const cameraBlack: [number, number, number] = [0.018, 0.019, 0.022];
+    const lensBlack: [number, number, number] = [0.01, 0.01, 0.012];
+    // Camera body + raised viewfinder hump + black lens barrel pointing toward the road (+Z).
+    b.box([0, 1.635, 0.2], 0.2, 0.12, 0.075, cameraBlack, { rough: 0.42, metal: 0, snow: 0, sway: 0.4 });
+    b.box([0, 1.71, 0.195], 0.075, 0.035, 0.05, cameraBlack, { rough: 0.45, metal: 0, snow: 0, sway: 0.4 });
+    b.cylinder([0, 1.635, 0.235], [0, 1.635, 0.3], 0.05, 0.045, 8, lensBlack, { rough: 0.22, metal: 0, snow: 0, swayA: 0.4, swayB: 0.4 });
+    b.cylinder([0, 1.635, 0.298], [0, 1.635, 0.306], 0.038, 0.034, 8, [0.025, 0.03, 0.04], { rough: 0.12, metal: 0, snow: 0, swayA: 0.4, swayB: 0.4 });
+  } else if (pose === 2) {
     addArm(-1, [-0.36, 2.0, 0.04], 0.35, 1.0);
     addArm(1, [0.36, 2.0, 0.04], 0.35, 1.0);
   } else if (pose === 1) {
@@ -646,10 +668,76 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
     }
   };
 
-  const crowdData: number[][] = [[], [], []];
+  // Group 0 = start/finish ends (drawn day and night), group 1 = along the route (day only).
+  const crowdData: number[][][] = [
+    Array.from({ length: CROWD_POSES }, () => [] as number[]),
+    Array.from({ length: CROWD_POSES }, () => [] as number[]),
+  ];
   const flashData: number[] = [];
+  const flashEndsData: number[] = [];
   const crowdCap = 900;
   let crowdCount = 0;
+  const inNightEnds = (s: number) => s <= track.startS + NIGHT_CROWD_ZONE || s >= track.finishS - NIGHT_CROWD_ZONE;
+
+  const placeSpectator = (s2: number, side: -1 | 1, extra: number, isEnds: boolean): boolean => {
+    if (crowdCount >= crowdCap) return false;
+    const p = barrierPoint(s2, side, extra, 0);
+    if (p[0] < hwMinX || p[0] > hwMaxX || p[2] < hwMinZ || p[2] > hwMaxZ) return false;
+    if (tooClose(p[0], p[2], 0.45)) return false;
+    const gy = track.heightAt(p[0], p[2]);
+    if (Math.abs(gy - p[1]) > 1.6) return false;
+    const q = sampleAt(s2);
+    const scale = 0.88 + rng() * 0.2;
+    const yaw = Math.atan2(-side * q.rx, -side * q.rz) + (rng() - 0.5) * 0.7;
+    // Spectators who fire camera flashes hold a black camera (photographer pose).
+    const takesPhoto = flashData.length < 4 * 480 && rng() < 0.3;
+    const poseRoll = rng();
+    const pose = takesPhoto ? CROWD_PHOTOGRAPHER_POSE : poseRoll < 0.3 ? 2 : poseRoll < 0.68 ? 1 : 0;
+    const pal = crowdColors[Math.floor(rng() * crowdColors.length)];
+    const bright = 0.8 + rng() * 0.25;
+    const phase = rng() * Math.PI * 2;
+    const nearFinish = track.finishS - s2 < 85 ? 0.22 : 0;
+    const cheer = clamp(0.32 + rng() * 0.56 + nearFinish, 0, 1);
+    crowdData[isEnds ? 0 : 1][pose].push(
+      p[0], gy, p[2], scale,
+      yaw, pal[0] * bright, pal[1] * bright, pal[2] * bright,
+      phase, cheer, rng(), 1,
+    );
+    occupy(p[0], p[2], 0.28);
+    crowdCount++;
+    if (takesPhoto) {
+      // Camera lens sits in front of the face (local +Z faces the road) and scales with the fan.
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const lensZ = 0.31 * scale;
+      const fx = p[0] + lensZ * sy;
+      const fz = p[2] + lensZ * cy;
+      const fy = gy + 1.635 * scale;
+      const flash = [fx, fy, fz, rng()];
+      flashData.push(...flash);
+      if (isEnds) flashEndsData.push(...flash);
+    }
+    return true;
+  };
+
+  // Dedicated start/finish spectators so both ends of the circuit have public,
+  // including at night when the roadside route crowds are hidden.
+  const addEndCrowd = (sFrom: number, sTo: number) => {
+    const from = Math.max(3, sFrom), to = Math.min(track.length - 3, sTo);
+    for (const side of [-1, 1] as const) {
+      for (let s = from; s < to; s += 1.45) {
+        if (rng() > 0.74) continue;
+        const s2 = s + (rng() - 0.5) * 0.9;
+        const rows = rng() < 0.38 ? 2 : 1;
+        for (let row = 0; row < rows && crowdCount < crowdCap; row++) {
+          const extra = 2.45 + row * 0.8 + rng() * 0.35;
+          placeSpectator(s2 + row * (rng() - 0.5) * 0.5, side, extra, true);
+        }
+      }
+    }
+  };
+  addEndCrowd(track.startS - 10, track.startS + 46);
+  addEndCrowd(track.finishS - 54, track.finishS + 14);
+
   for (const span of track.barriers) {
     const len = span.endS - span.startS;
     if (len < 6) continue;
@@ -662,35 +750,7 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
       for (let row = 0; row < rows && crowdCount < crowdCap; row++) {
         const s2 = s + (rng() - 0.5) * 0.8;
         const extra = 1.48 + row * 0.78 + rng() * 0.32;
-        const p = barrierPoint(s2, span.side, extra, 0);
-        if (p[0] < hwMinX || p[0] > hwMaxX || p[2] < hwMinZ || p[2] > hwMaxZ) continue;
-        if (tooClose(p[0], p[2], 0.45)) continue;
-        const gy = track.heightAt(p[0], p[2]);
-        if (Math.abs(gy - p[1]) > 1.6) continue;
-        const q = sampleAt(s2);
-        const scale = 0.88 + rng() * 0.2;
-        const yaw = Math.atan2(-span.side * q.rx, -span.side * q.rz) + (rng() - 0.5) * 0.7;
-        const poseRoll = rng();
-        const pose = poseRoll < 0.3 ? 2 : poseRoll < 0.68 ? 1 : 0;
-        const pal = crowdColors[Math.floor(rng() * crowdColors.length)];
-        const bright = 0.8 + rng() * 0.25;
-        const phase = rng() * Math.PI * 2;
-        const nearFinish = track.finishS - s2 < 85 ? 0.22 : 0;
-        const cheer = clamp(0.32 + rng() * 0.56 + nearFinish, 0, 1);
-        crowdData[pose].push(
-          p[0], gy, p[2], scale,
-          yaw, pal[0] * bright, pal[1] * bright, pal[2] * bright,
-          phase, cheer, rng(), 1,
-        );
-        occupy(p[0], p[2], 0.28);
-        crowdCount++;
-        if (flashData.length < 4 * 480 && rng() < 0.3) {
-          const towardRoad = -span.side;
-          const fx = p[0] + q.rx * towardRoad * (0.22 + rng() * 0.35) + (rng() - 0.5) * 0.2;
-          const fz = p[2] + q.rz * towardRoad * (0.22 + rng() * 0.35) + (rng() - 0.5) * 0.2;
-          const fy = gy + (1.32 + rng() * 0.35) * scale;
-          flashData.push(fx, fy, fz, rng());
-        }
+        placeSpectator(s2, span.side, extra, inNightEnds(s2));
       }
     }
     // Roadside flags behind the barrier, spaced along each spectator section.
@@ -701,7 +761,13 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
       }
     }
   }
-  const crowd: CrowdSet[] = crowdData.map((d, pose) => ({ pose, data: new Float32Array(d), count: d.length / 12 }));
+  const crowd: CrowdSet[] = [];
+  for (let group = 0; group < 2; group++) {
+    for (let pose = 0; pose < CROWD_POSES; pose++) {
+      const d = crowdData[group][pose];
+      crowd.push({ pose, ends: group === 0, data: new Float32Array(d), count: d.length / 12 });
+    }
+  }
 
   // ---------------- Snow poles ----------------
   if (def.id === 'snow') {
@@ -898,7 +964,7 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
   const bannerMesh = banners.build();
   return {
     terrain, road, props, banners: bannerMesh, instances, crowd,
-    flashes: new Float32Array(flashData), bannerSpec,
+    flashes: new Float32Array(flashData), flashesEnds: new Float32Array(flashEndsData), bannerSpec,
     colliderCount: track.obstacles.length,
   };
 }

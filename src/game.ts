@@ -3,7 +3,7 @@ import {
   type CarId, type StageId, type ModeId, type DifficultyId, type QualityId, type TimeOfDay, type EnvDef,
 } from './config';
 import { Track, type SurfaceResult } from './track';
-import { generateWorld, type WorldData, type BannerSpec } from './world';
+import { generateWorld, NIGHT_CROWD_ZONE, type WorldData, type BannerSpec } from './world';
 import { Vehicle, modelPose, modelRideHeight, type VehicleInput } from './physics';
 import { autopilot, resetAutopilot } from './autopilot';
 import { quatRotate, quatMul, quatNorm, quatSlerp, quatFromMat, m4basis, v3norm, v3cross, clamp, lerp, type V3, type Quat } from './math';
@@ -13,7 +13,7 @@ import { DrivingCamera, buildCamera, type CameraState, type CameraMode } from '.
 import { ParticleSystem } from './render/particles';
 import { InputManager } from './input';
 import { SoundEngine, type AudioState } from './audio';
-import { computeRumble, type RumbleTargets } from './rumble';
+import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets } from './rumble';
 import { GameUI } from './ui';
 import { t, setLang } from './i18n';
 import {
@@ -139,6 +139,7 @@ export class Game {
   private lastAlpha = 0;
   simAccum = 0;
   lastRumble: RumbleTargets = { strong: 0, weak: 0 };
+  private rumbleMemory: RumbleMemory = createRumbleMemory();
 
   // test hooks
   testInput: VehicleInput | null = null;
@@ -282,6 +283,7 @@ export class Game {
 
   private stopRumble() {
     if (this.lastRumble.strong !== 0 || this.lastRumble.weak !== 0) this.lastRumble = { strong: 0, weak: 0 };
+    this.rumbleMemory = createRumbleMemory();
     this.input.stopRumble();
   }
 
@@ -401,6 +403,7 @@ export class Game {
     this.simAccum = 0;
     this.cheerCooldown = 0;
     this.lastRumble = { strong: 0, weak: 0 };
+    this.rumbleMemory = createRumbleMemory();
     this.input.stopRumble();
     // finish gantry lights
     const c = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
@@ -649,11 +652,21 @@ export class Game {
     if (!tr) return 0;
     const ss = tr.samples;
     if (!ss.length) return 0;
+    const toFin = tr.finishS - s;
+    if (this.timeOfDayFor(tr.def.id) === 'night') {
+      // At night only the start/finish public is present, so ambience/cheers follow it.
+      const dStart = s - tr.startS;
+      const inStart = s <= tr.startS + NIGHT_CROWD_ZONE && dStart >= -25;
+      const inFinish = toFin >= -25 && toFin <= NIGHT_CROWD_ZONE;
+      if (!inStart && !inFinish) return 0;
+      const startLvl = inStart ? 0.25 + 0.7 * clamp(1 - Math.abs(dStart) / NIGHT_CROWD_ZONE, 0, 1) : 0;
+      const finLvl = inFinish ? 0.35 + 0.65 * clamp(1 - Math.abs(toFin) / NIGHT_CROWD_ZONE, 0, 1) : 0;
+      return clamp(Math.max(startLvl, finLvl), 0, 1);
+    }
     const sm = ss[clamp(Math.round(s), 0, ss.length - 1)];
     let lvl = (sm.barrierL || sm.barrierR) ? 0.78 : 0;
     const start = Math.max(0, s - tr.startS);
     if (start < 55) lvl = Math.max(lvl, 0.35 + 0.6 * (1 - start / 55));
-    const toFin = tr.finishS - s;
     if (toFin > -25 && toFin < 95) lvl = Math.max(lvl, 0.55 + 0.45 * clamp(1 - Math.abs(toFin) / 95, 0, 1));
     return clamp(lvl, 0, 1);
   }
@@ -756,7 +769,7 @@ export class Game {
     const race = this.race;
     if (this.paused) { this.stopRumble(); this.audio.update(this.audioState()); return; }
     const aspect = this.cssW / this.cssH;
-    let frameCollision = 0, frameLanding = 0;
+    let frameCollision = 0, frameLanding = 0, frameRumbleCollision = 0;
 
     if (race.phase === 'countdown') {
       this.stopRumble();
@@ -813,6 +826,7 @@ export class Game {
       const ev = v.consumeEvents();
       if (ev.shifted) this.audio.shift(ev.shifted);
       if (ev.boostOff > 0.2) this.audio.boostOff();
+      if (ev.collision > 0) frameRumbleCollision += ev.collision;
       if (ev.collisionHard > 250) {
         frameCollision += ev.collisionHard;
         this.audio.impact(Math.min(1, ev.collisionHard / 5200));
@@ -887,14 +901,15 @@ export class Game {
     // ghost wheel spin
     if (race.ghostRec) race.ghostSpin += 0; // advanced in ghost render using elapsed delta
 
-    // Gamepad rumble from live telemetry + impact events (on/off via Settings).
+    // Gamepad rumble: only off-road roughness and one pulse per barrier/tree impact
+    // (on/off via Settings). On-road driving and landings stay silent.
     if (this.screen === 'race' && race.phase !== 'done') {
       const tel = v.telemetry;
-      const targets = computeRumble({
+      const targets = updateRumble(this.rumbleMemory, {
         speed: tel.speed, throttle: tel.throttle, brake: tel.brake, handbrake: tel.handbrake ? 1 : 0,
         slipFront: tel.slipFront, slipRear: tel.slipRear, surface: tr.def.surface,
-        onRoad: tel.onRoad, airborne: tel.airborne, collision: frameCollision, landing: frameLanding,
-      });
+        onRoad: tel.onRoad, airborne: tel.airborne, collision: frameRumbleCollision, landing: frameLanding,
+      }, dt);
       this.lastRumble = targets;
       this.input.applyRumble(targets.strong, targets.weak, dt, this.settings.gamepadRumble);
     } else {

@@ -108,8 +108,9 @@ interface Draw { mesh: GPUMesh; slot: number; }
 interface WorldGpu {
   terrain: GPUMesh; road: GPUMesh; props: GPUMesh; banners: GPUMesh;
   instances: { set: InstanceSet; gpu: GPUInstances; unit: GPUMesh; slot: number }[];
-  crowd: { gpu: GPUInstances; unit: GPUMesh }[];
+  crowd: { gpu: GPUInstances; unit: GPUMesh; ends: boolean }[];
   flashes: { gpu: GPUInstances; count: number } | null;
+  flashesEnds: { gpu: GPUInstances; count: number } | null;
   bannerBG: GPUBindGroup;
 }
 interface CarDrawState { opaque: Draw[]; glass: Draw[]; ghost: Draw[]; partKinds: Map<GpuCarPart, CarMatKind> }
@@ -675,7 +676,7 @@ export class Renderer {
     this.unitMeshes.birch = this.uploadPropMesh(makeBirchMesh());
     this.unitMeshes.rock = this.uploadPropMesh(makeRockMesh());
     this.unitMeshes.grass = this.uploadPropMesh(makeGrassMesh());
-    this.crowdMeshes = [0, 1, 2].map((pose) => this.uploadPropMesh(makeCrowdMesh(pose)));
+    this.crowdMeshes = [0, 1, 2, 3].map((pose) => this.uploadPropMesh(makeCrowdMesh(pose)));
     this.mirrorMeshes = {
       bezel: this.uploadMesh(makeMirrorQuad(MIRROR_BEZEL_W, MIRROR_BEZEL_H, -0.0025)),
       glass: this.uploadMesh(makeMirrorQuad(MIRROR_GLASS_W, MIRROR_GLASS_H, 0.0008)),
@@ -741,17 +742,19 @@ export class Renderer {
       return { set, gpu: { vb, count: set.count }, unit: this.unitMeshes[set.kind], slot: 0 };
     });
     const crowd = world.crowd.map((set) => {
-      const vb = device.createBuffer({ label: `crowd-${set.pose}`, size: Math.max(48, set.data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      const vb = device.createBuffer({ label: `crowd-${set.ends ? 'ends' : 'route'}-${set.pose}`, size: Math.max(48, set.data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
       if (set.count > 0) device.queue.writeBuffer(vb, 0, set.data as any);
-      return { gpu: { vb, count: set.count }, unit: this.crowdMeshes[set.pose] ?? this.crowdMeshes[0] };
+      return { gpu: { vb, count: set.count }, unit: this.crowdMeshes[set.pose] ?? this.crowdMeshes[0], ends: set.ends };
     });
-    let flashes: { gpu: GPUInstances; count: number } | null = null;
-    if (world.flashes.length >= 4) {
-      const vb = device.createBuffer({ label: 'crowd-flashes', size: world.flashes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(vb, 0, world.flashes as any);
-      flashes = { gpu: { vb, count: world.flashes.length / 4 }, count: world.flashes.length / 4 };
-    }
-    this.world = { terrain, road, props, banners, instances, crowd, flashes, bannerBG };
+    const uploadFlashes = (data: Float32Array, label: string): { gpu: GPUInstances; count: number } | null => {
+      if (data.length < 4) return null;
+      const vb = device.createBuffer({ label, size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(vb, 0, data as any);
+      return { gpu: { vb, count: data.length / 4 }, count: data.length / 4 };
+    };
+    const flashes = uploadFlashes(world.flashes, 'crowd-flashes');
+    const flashesEnds = uploadFlashes(world.flashesEnds, 'crowd-flashes-ends');
+    this.world = { terrain, road, props, banners, instances, crowd, flashes, flashesEnds, bannerBG };
   }
 
   setQuality(q: QualityDef) {
@@ -1223,7 +1226,7 @@ export class Renderer {
       mp.setPipeline(this.pCrowd);
       mp.setBindGroup(1, this.bgObj, [slotCrowd]);
       for (const c of world.crowd) {
-        if (!c.gpu.count) continue;
+        if (!c.gpu.count || (frame.night && !c.ends)) continue;
         mp.setVertexBuffer(0, c.unit.vb);
         mp.setVertexBuffer(1, c.gpu.vb);
         mp.setIndexBuffer(c.unit.ib, 'uint32');
@@ -1247,10 +1250,11 @@ export class Renderer {
         mp.setBindGroup(1, this.bgObj, [slotDust]);
         mp.draw(6 * dustCount);
       }
-      if (world.flashes && world.flashes.count > 0) {
+      const mirrorFlash = frame.night ? world.flashesEnds : world.flashes;
+      if (mirrorFlash && mirrorFlash.count > 0) {
         mp.setPipeline(this.pFlash);
-        mp.setVertexBuffer(0, world.flashes.gpu.vb);
-        mp.draw(6, world.flashes.count);
+        mp.setVertexBuffer(0, mirrorFlash.gpu.vb);
+        mp.draw(6, mirrorFlash.count);
       }
       mp.end();
     }
@@ -1300,12 +1304,12 @@ export class Renderer {
     scenePass.setBindGroup(2, world.bannerBG);
     scenePass.setVertexBuffer(0, world.banners.vb); scenePass.setIndexBuffer(world.banners.ib, 'uint32');
     scenePass.drawIndexed(world.banners.indexCount);
-    // roadside spectators
+    // roadside spectators (at night only the start/finish public remains)
     if (world.crowd.length) {
       scenePass.setPipeline(this.pCrowd);
       scenePass.setBindGroup(1, this.bgObj, [slotCrowd]);
       for (const c of world.crowd) {
-        if (!c.gpu.count) continue;
+        if (!c.gpu.count || (frame.night && !c.ends)) continue;
         scenePass.setVertexBuffer(0, c.unit.vb);
         scenePass.setVertexBuffer(1, c.gpu.vb);
         scenePass.setIndexBuffer(c.unit.ib, 'uint32');
@@ -1369,10 +1373,11 @@ export class Renderer {
       scenePass.setBindGroup(1, this.bgObj, [slotDust]);
       scenePass.draw(6 * dustCount);
     }
-    if (world.flashes && world.flashes.count > 0) {
+    const mainFlash = frame.night ? world.flashesEnds : world.flashes;
+    if (mainFlash && mainFlash.count > 0) {
       scenePass.setPipeline(this.pFlash);
-      scenePass.setVertexBuffer(0, world.flashes.gpu.vb);
-      scenePass.draw(6, world.flashes.count);
+      scenePass.setVertexBuffer(0, mainFlash.gpu.vb);
+      scenePass.draw(6, mainFlash.count);
     }
     scenePass.end();
 

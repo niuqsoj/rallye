@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { STAGES, STAGE_ORDER } from '../src/config';
 import { Track } from '../src/track';
-import { generateWorld } from '../src/world';
+import { generateWorld, makeCrowdMesh, CROWD_PHOTOGRAPHER_POSE, NIGHT_CROWD_ZONE } from '../src/world';
 
 describe('track + world generation', () => {
   it('builds all stages', () => {
@@ -13,17 +13,55 @@ describe('track + world generation', () => {
       const w = generateWorld(tr, STAGES[id], { start: 'DÉPART', finish: 'ARRIVÉE', stageName: 'Test', number: '01' });
       const t2 = performance.now();
       const crowdCount = w.crowd.reduce((a, c) => a + c.count, 0);
+      const endsCrowd = w.crowd.filter(c => c.ends).reduce((a, c) => a + c.count, 0);
+      const routeCrowd = crowdCount - endsCrowd;
+      const photographers = w.crowd.reduce((a, c) => a + (c.pose === CROWD_PHOTOGRAPHER_POSE ? c.count : 0), 0);
+      const endPhotographers = w.crowd.reduce((a, c) => a + (c.ends && c.pose === CROWD_PHOTOGRAPHER_POSE ? c.count : 0), 0);
       console.log(id, {
         trackMs: (t1 - t0).toFixed(0), worldMs: (t2 - t1).toFixed(0), retries: tr.retries, len: tr.length.toFixed(0),
         terrainVerts: w.terrain.vertices.length / 8, roadVerts: w.road.vertices.length / 8, propVerts: w.props.vertices.length / 14, propTris: w.props.indices.length / 3,
         banners: w.banners.indices.length / 3, instances: w.instances.map(s => `${s.kind}:${s.count}`).join(' '), colliders: tr.obstacles.length, obstacles: tr.obstacles.length,
-        crowd: crowdCount, flashes: w.flashes.length / 4, spansX: (tr.originX).toFixed(0), notes: tr.pacenotes.length,
+        crowd: crowdCount, endsCrowd, routeCrowd, photographers, flashes: w.flashes.length / 4, flashesEnds: w.flashesEnds.length / 4,
+        spansX: (tr.originX).toFixed(0), notes: tr.pacenotes.length,
       });
       expect(tr.samples.length).toBeGreaterThan(3000);
       expect(w.terrain.vertices.length).toBeGreaterThan(100000);
       expect(tr.obstacles.length).toBeGreaterThan(5);
       expect(crowdCount).toBeGreaterThan(50);
       expect(w.flashes.length / 4).toBeGreaterThan(10);
+      // Every flash belongs to a photographer holding the black camera pose.
+      expect(photographers).toBe(w.flashes.length / 4);
+      expect(endPhotographers).toBe(w.flashesEnds.length / 4);
+      expect(endPhotographers).toBeGreaterThan(0);
+      expect(w.flashesEnds.length / 4).toBeLessThan(w.flashes.length / 4);
+      // Start/finish public exists and route public is hidden only at night.
+      expect(endsCrowd).toBeGreaterThan(40);
+      expect(routeCrowd).toBeGreaterThan(100);
+      expect(w.crowd.some(c => c.ends && c.pose === CROWD_PHOTOGRAPHER_POSE)).toBe(true);
+      expect(w.crowd.some(c => !c.ends && c.count > 0)).toBe(true);
+      // End spectators genuinely stand near the start or finish line.
+      const loc = { i0: 0, i1: 0, t: 0, s: 0, lateral: 0, halfWidth: 0, bank: 0, roadY: 0, centerX: 0, centerZ: 0, cx: 0, cy: 0, cz: 0, nx: 0, ny: 1, nz: 0, fx: 0, fz: 0 };
+      for (const set of w.crowd.filter(c => c.ends)) {
+        for (let i = 0; i < set.count; i++) {
+          const o = i * 12;
+          const r = tr.locate(set.data[o], set.data[o + 2], undefined, loc as any);
+          const nearStart = Math.abs(r.s - tr.startS) <= NIGHT_CROWD_ZONE + 18;
+          const nearFinish = Math.abs(r.s - tr.finishS) <= NIGHT_CROWD_ZONE + 18;
+          expect(nearStart || nearFinish).toBe(true);
+        }
+      }
     }
   }, 60000);
+
+  it('gives photographers a visible black camera mesh', () => {
+    const idle = makeCrowdMesh(0);
+    const photo = makeCrowdMesh(CROWD_PHOTOGRAPHER_POSE);
+    expect(photo.vertices.length).toBeGreaterThan(idle.vertices.length);
+    let darkVerts = 0;
+    for (let i = 0; i < photo.vertices.length; i += 14) {
+      // camera body / lens are near-black and untinted (metal/tint mask = 0)
+      if (photo.vertices[i + 6] < 0.035 && photo.vertices[i + 7] < 0.035 && photo.vertices[i + 8] < 0.04 && photo.vertices[i + 11] === 0) darkVerts++;
+    }
+    expect(darkVerts).toBeGreaterThan(40);
+  });
 });

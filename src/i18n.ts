@@ -247,7 +247,7 @@ const D: Record<string, Entry> = {
   'settings.cam.hood': { en: 'Bonnet', fr: 'Capot' },
   'settings.cam.cockpit': { en: 'Cockpit', fr: 'Cockpit' },
   'settings.gamepadRumble': { en: 'Gamepad vibration', fr: 'Vibrations de la manette' },
-  'settings.gamepadRumbleNote': { en: 'Haptic feedback for surface, slides and impacts when the gamepad supports it.', fr: 'Retour haptique pour le revêtement, les glissades et les chocs lorsque la manette le prend en charge.' },
+  'settings.gamepadRumbleNote': { en: 'Vibrates only off-road, with a single pulse when hitting a tree or barrier.', fr: 'Ne vibre qu’en dehors de la route, avec une seule impulsion en cas de choc contre un arbre ou une barrière.' },
   'settings.assists': { en: 'ABS & traction control are always on for clean, forgiving launches.', fr: 'ABS et antipatinage sont toujours actifs pour des départs propres et tolérants.' },
   'settings.audio': { en: 'Audio', fr: 'Audio' },
   'settings.volume.master': { en: 'Master volume', fr: 'Volume général' },
