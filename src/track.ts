@@ -587,7 +587,7 @@ export class Track {
     const margin = 430;
     const minX = this.bounds.minX - margin, maxX = this.bounds.maxX + margin;
     const minZ = this.bounds.minZ - margin, maxZ = this.bounds.maxZ + margin;
-    const cells = 300;
+    const cells = 384;
     const width = maxX - minX, depth = maxZ - minZ;
     const cell = Math.max(width, depth) / cells;
     this.cell = cell;
@@ -626,7 +626,34 @@ export class Track {
         }
       }
     }
+    // Second-nearest road section (>55 m away along the route) so overlapping
+    // flattening shelves of stacked switchback legs cross-fade instead of
+    // tearing into a vertical wall at the nearest-sample Voronoi seam.
+    const altD2 = new Float32Array(count).fill(1e12);
+    const altIdx = new Int32Array(count).fill(-1);
+    for (let si = 0; si < this.samples.length; si++) {
+      const p = this.samples[si];
+      const ix0 = Math.max(0, Math.floor((p.x - reach - this.originX) / cell));
+      const ix1 = Math.min(cols - 1, Math.ceil((p.x + reach - this.originX) / cell));
+      const iz0 = Math.max(0, Math.floor((p.z - reach - this.originZ) / cell));
+      const iz1 = Math.min(rows - 1, Math.ceil((p.z + reach - this.originZ) / cell));
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const z = this.originZ + iz * cell;
+        const dz = z - p.z;
+        const row = iz * cols;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const idx = row + ix;
+          const bi = bestIdx[idx];
+          if (bi >= 0 && Math.abs(si - bi) <= 55) continue;
+          const dx = this.originX + ix * cell - p.x;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < altD2[idx]) { altD2[idx] = d2; altIdx[idx] = si; }
+        }
+      }
+    }
 
+    const absLatAt = new Float32Array(count).fill(9999);
+    const halfWidthAt = new Float32Array(count).fill(this.def.roadHalfWidth);
     for (let iz = 0; iz < rows; iz++) {
       const z = this.originZ + iz * cell;
       for (let ix = 0; ix < cols; ix++) {
@@ -638,13 +665,79 @@ export class Track {
         if (bi >= 0) {
           const p = this.samples[bi];
           const lat = (x - p.x) * p.rx + (z - p.z) * p.rz;
+          const absLat = Math.abs(lat);
+          absLatAt[idx] = absLat;
+          halfWidthAt[idx] = p.halfWidth;
           const shelfEdge0 = p.halfWidth + 3.0;
           const shelfEdge1 = p.halfWidth + flattenOut;
-          const w = 1 - smoothstep(shelfEdge0, shelfEdge1, Math.abs(lat));
+          const w = 1 - smoothstep(shelfEdge0, shelfEdge1, absLat);
           const roadShelf = p.y + lat * Math.tan(p.bank) * 0.4 - 0.2;
-          nat = lerp(nat, roadShelf, w);
+          let h = lerp(nat, roadShelf, w);
+          const ai = altIdx[idx];
+          if (ai >= 0) {
+            const q = this.samples[ai];
+            const lat2 = (x - q.x) * q.rx + (z - q.z) * q.rz;
+            const w2 = 1 - smoothstep(q.halfWidth + 3.0, q.halfWidth + flattenOut, Math.abs(lat2));
+            const roadShelf2 = q.y + lat2 * Math.tan(q.bank) * 0.4 - 0.2;
+            const h2 = lerp(nat, roadShelf2, w2);
+            // 0.5 at the bisector, fully nearest-leg beyond ±16 m; road centres
+            // stay exact because self-clearance keeps legs >23 m apart.
+            const alpha = smoothstep(-16, 16, Math.sqrt(altD2[idx]) - dist);
+            h = lerp(h2, h, alpha);
+          }
+          nat = h;
         }
         heights[idx] = nat;
+      }
+    }
+
+    // Cliff relief pass: carve stratified ledges, buttresses/flutes
+    // and fractured faces into steep mountain walls. Driven by the local slope
+    // of the base field and masked away from the road corridor so the road,
+    // shoulders, barriers, crowds, props and physics near the route keep the
+    // same shelf profile.
+    const base = new Float32Array(heights);
+    const sd = this.def.seed & 0xffff;
+    for (let iz = 1; iz < rows - 1; iz++) {
+      for (let ix = 1; ix < cols - 1; ix++) {
+        const idx = iz * cols + ix;
+        const hw = halfWidthAt[idx];
+        const roadGuard = smoothstep(hw + 9, hw + 24, absLatAt[idx]);
+        if (roadGuard <= 0) continue;
+        const gx = (base[idx + 1] - base[idx - 1]) / (2 * cell);
+        const gz = (base[idx + cols] - base[idx - cols]) / (2 * cell);
+        const slopeMag = Math.hypot(gx, gz);
+        const cliff = smoothstep(0.55, 1.08, slopeMag);
+        if (cliff <= 0) continue;
+        const x = this.originX + ix * cell;
+        const z = this.originZ + iz * cell;
+        const y = base[idx];
+
+        // Warped horizontal strata: stepped bands shift the cliff contour and
+        // produce alternating ledges and vertical faces of varying thickness.
+        const warpY = (fbm2(x * 0.011 + 3.7, z * 0.011 - 5.1, 3, sd + 901) - 0.5) * 22 +
+          (fbm2(x * 0.034 - 8.2, z * 0.034 + 4.3, 2, sd + 907) - 0.5) * 6;
+        const spacing = 11 + 9 * fbm2(x * 0.006 + 1.9, z * 0.006 - 3.4, 2, sd + 911);
+        const band = (y + warpY) / spacing;
+        const frac = band - Math.floor(band);
+        const terrace = (Math.floor(band) + smoothstep(0.18, 0.82, frac)) - band;
+        let dh = terrace * spacing * 1.12;
+
+        // Broad style switch: some walls stay stratified, others become
+        // blocky buttresses and fractured faces.
+        const style = smoothstep(0.36, 0.64, fbm2(x * 0.0038 + 11.2, z * 0.0038 - 4.5, 2, sd + 931));
+        const invSlope = 1 / Math.max(slopeMag, 0.001);
+        const tx = -gz * invSlope, tz = gx * invSlope;
+        const contour = x * tx + z * tz;
+        const buttress = (fbm2(contour * 0.032 + 17.1, y * 0.012, 3, sd + 941) - 0.5) * 2;
+        const flutes = ridged2(contour * 0.092 + 4.7, y * 0.014 + 1.3, 3, sd + 953);
+        const gully = 1 - smoothstep(0.3, 0.78, flutes);
+        const fracture = (fbm2(x * 0.058 + 2.1, z * 0.058 - 7.6, 3, sd + 967) - 0.5) * 2;
+        const wallNoise = (fbm2(y * 0.115 + 5.3, contour * 0.045 - 2.8, 3, sd + 971) - 0.5) * 2;
+        dh *= 0.72 + 0.28 * style;
+        dh += style * (buttress * 4.3 - gully * 2.9) + (1 - style) * (buttress * 2.5 + fracture * 2.1) + wallNoise * 1.25;
+
+        heights[idx] = y + dh * cliff * roadGuard;
       }
     }
     this.heights = heights;

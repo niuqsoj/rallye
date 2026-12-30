@@ -56,6 +56,7 @@ fn fs(v: VOut) -> FOut {
   let snowLine = frame.stageParams.w;
   let lod = length(p - frame.camPosTime.xyz);
   let detailFade = 1.0 - smoothstep(35.0, 130.0, lod);
+  let cliffFade = 1.0 - smoothstep(150.0, 420.0, lod);
 
   // Low-frequency fields shared by masks, colour shifts and UV warping so large
   // mountain faces vary continuously instead of repeating the same tile motif.
@@ -68,9 +69,15 @@ fn fs(v: VOut) -> FOut {
   );
   let baseXZ = vec2f(p.x, -p.z) + warp * 12.0;
 
-  // Rock on steep faces and irregular high-noise patches.
-  var rockW = smoothstep(0.2, 0.46, slope + (macroA - 0.5) * 0.3 + (macroC - 0.5) * 0.12);
+  // Rock on steep faces and irregular high-noise patches; vertical cliffs are
+  // always rock, while multi-scale noise breaks up the grass/rock/dirt boundaries
+  // into natural ragged patches instead of straight bands on the cliff face.
+  let slopeNoise = (macroA - 0.5) * 0.28 + (macroC - 0.5) * 0.2 +
+    (vnoise(p.xz * 0.11 + vec2f(6.1, 3.3)) - 0.5) * 0.3 +
+    (vnoise(vec2f((p.x + p.z) * 0.07, p.y * 0.09)) - 0.5) * 0.24;
+  var rockW = smoothstep(0.18, 0.45, slope + slopeNoise);
   rockW = max(rockW, smoothstep(0.7, 0.89, macroB + (macroC - 0.5) * 0.16) * smoothstep(0.04, 0.16, slope));
+  rockW = max(rockW, smoothstep(0.44, 0.68, slope + slopeNoise * 0.45));
   var snowW = 0.0;
   if (snowCover > 0.6) {
     snowW = (1.0 - rockW) * smoothstep(0.3, 0.62, N0.y + (macroA - 0.5) * 0.32 + (macroC - 0.5) * 0.12);
@@ -91,12 +98,61 @@ fn fs(v: VOut) -> FOut {
   // Warped + rotated dual-scale samples per layer.
   var g = terrainTex(0, baseXZ, vec2f(0.0, 0.0), 0.31, macroB);
   var d = terrainTex(1, baseXZ, vec2f(0.3, 0.1), 0.87, macroA);
-  // Steep rock faces blend toward a vertical projection so cliffs are not stretched
-  // and repeat the horizontal tiling pattern.
+  var s = terrainTex(3, baseXZ, vec2f(0.4, 0.7), 0.11, macroA);
+
+  // Steep faces use triplanar-style cliff projection blended by face normal:
+  // X-facing walls sample (z, y), Z-facing walls sample (x, y), with a large
+  // cliff-space warp so the motif never stretches into vertical streaks.
   let steep = smoothstep(0.24, 0.68, slope);
-  let rockBase = mix(baseXZ, vec2f((p.x - p.z) * 0.68, p.y * 1.5) + warp * vec2f(7.0, 4.0), steep);
-  let r = terrainTex(2, rockBase, vec2f(0.6, 0.4), 1.39, macroB);
-  let s = terrainTex(3, baseXZ, vec2f(0.4, 0.7), 0.11, macroA);
+  let nAbs = abs(N0);
+  let wX = nAbs.x * nAbs.x * nAbs.x;
+  let wZ = nAbs.z * nAbs.z * nAbs.z;
+  let sideBlend = wX / max(wX + wZ, 0.0001);
+  let cliffWarp = vec2f(
+    fbm4(vec2f(p.x * 0.032 + p.y * 0.011, p.z * 0.032 + 8.4)) - 0.5,
+    fbm4(vec2f(p.z * 0.027 - p.y * 0.013 + 3.1, p.x * 0.027 + 5.7)) - 0.5,
+  ) * 14.0;
+  let uvPX = vec2f(p.z, -p.y) + cliffWarp;
+  let uvPZ = vec2f(p.x, -p.y) + cliffWarp.yx;
+
+  // Two rock families: warped stratified rock and fractured blocky cliff rock.
+  let strataX = terrainTex(2, uvPX, vec2f(0.6, 0.4), 1.39, macroB);
+  let strataZ = terrainTex(2, uvPZ, vec2f(0.23, 0.71), 0.72, macroB);
+  let strataCliff = mix(strataZ, strataX, sideBlend);
+  let strataFlat = terrainTex(2, baseXZ, vec2f(0.6, 0.4), 1.39, macroB);
+  let strataTex = mix(strataFlat, strataCliff, steep);
+
+  let blockX = terrainTex(4, uvPX * 1.03 + vec2f(0.17, 0.31), vec2f(0.12, 0.53), 0.57, macroA);
+  let blockZ = terrainTex(4, uvPZ * 1.03 + vec2f(0.41, 0.09), vec2f(0.81, 0.26), 1.83, macroA);
+  let blockCliff = mix(blockZ, blockX, sideBlend);
+  let blockTex = mix(strataFlat, blockCliff, steep);
+
+  let styleN = fbm4(vec2f((p.x + p.z) * 0.018 + 4.1, p.y * 0.04 + 7.3));
+  let rockStyle = smoothstep(0.38, 0.58, styleN + (macroC - 0.5) * 0.24 + (macroA - 0.5) * 0.18);
+  var r = mix(strataTex, blockTex, rockStyle * 0.86);
+
+  // World-space strata bands, fracture lines and crevice darkening break up the
+  // cliff at a scale much larger than the tile, independent of wall direction.
+  let strataCoord = p.y + (fbm4(p.xz * 0.017 + vec2f(2.4, 7.1)) - 0.5) * 18.0;
+  let bandCoarse = sin(strataCoord * 0.58 + (macroA - 0.5) * 3.2 + p.x * 0.008) * 0.5 + 0.5;
+  let bandFine = sin(strataCoord * 2.15 + (macroC - 0.5) * 3.8) * 0.5 + 0.5;
+  let strataTone = 0.82 + bandCoarse * 0.13 + bandFine * 0.07;
+  let along = mix(p.x, p.z, sideBlend);
+  let fissureField = fbm4(vec2f(along * 0.052 + p.y * 0.017, strataCoord * 0.078 - along * 0.009) + vec2f(6.7, 2.3));
+  let fissure = (1.0 - smoothstep(0.0, 0.062, abs(fissureField - 0.5))) * steep;
+  let creviceField = fbm4(vec2f(along * 0.14 + 9.1, strataCoord * 0.21 + 4.3));
+  let crevice = smoothstep(0.28, 0.46, creviceField) * 0.22 * steep;
+  // Sparse elongated mineral / weathering streaks, gated by world noise so they
+  // never become a repeating vertical stripe pattern.
+  let streakNoise = fbm4(vec2f(along * 0.11 + 2.7, strataCoord * 0.022 + 8.4));
+  let streakGate = smoothstep(0.38, 0.62, macroB + (macroA - 0.5) * 0.4);
+  let streak = smoothstep(0.58, 0.78, streakNoise) * streakGate * steep;
+  r = r * strataTone * (1.0 - fissure * 0.44) * (1.0 - crevice) * (1.0 - streak * 0.24);
+
+  // Patchy lichen / moss on rock, denser on ledges than sheer faces.
+  let lichenField = mix(macroB * 0.62 + macroA * 0.38, fbm4(vec2f(along * 0.045 + 3.2, strataCoord * 0.041 + 7.7)), steep);
+  let lichen = smoothstep(0.58, 0.76, lichenField) * (1.0 - steep * 0.45);
+  r = mix(r, r * vec3f(0.7, 0.8, 0.52), lichen * 0.42);
 
   // Stage palette modulation.
   var grassTint = vec3f(0.86, 0.9, 0.58);
@@ -115,18 +171,32 @@ fn fs(v: VOut) -> FOut {
   let lush = smoothstep(0.36, 0.68, macroB + (macroA - 0.5) * 0.45);
   g = mix(g * vec3f(1.14, 1.04, 0.84), g * vec3f(0.86, 1.0, 0.9), lush);
   d = d * (0.78 + macroA * 0.38);
-  let strata = fbm4(vec2f(p.y * 0.15 + macroA * 2.6, (p.x + p.z) * 0.008 + 4.2));
-  let strataTone = mix(vec3f(0.82, 0.8, 0.76), vec3f(1.14, 1.06, 0.96), smoothstep(0.3, 0.72, strata));
-  let rCol = r * rockTint * (0.74 + macroA * 0.42) * strataTone;
+  let rCol = r * rockTint * (0.76 + macroA * 0.38);
   let snowTint = mix(vec3f(0.92, 0.95, 1.0), vec3f(0.7, 0.78, 1.0), 0.35 * (1.0 - smoothstep(0.0, 0.5, N0.y)));
   let snowC = s * snowTint * 1.05 * mix(1.0, 1.08, macroB);
 
   let albedo = g * wG + d * wD + rCol * wR + snowC * wS;
-  let rough = (0.94 * wG + 0.96 * wD + 0.9 * wR + 0.74 * wS) + (macroC - 0.5) * 0.1;
+  let rough = (0.94 * wG + 0.96 * wD + 0.88 * wR + 0.74 * wS) + (macroC - 0.5) * 0.1;
 
-  // Subtle normal breakup near the camera (wind ripples / bumps).
-  let bump = vec2f(vnoise(p.xz * 1.7) - 0.5, vnoise(p.xz * 1.7 + vec2f(9.3, 4.1)) - 0.5);
-  var N = normalize(N0 + vec3f(bump.x, 0.0, bump.y) * (0.42 * detailFade * (1.0 - wS * 0.55)));
+  // Cliff-aware normal breakup: ground uses horizontal wind-ripple noise,
+  // steep faces use projection-aligned two-scale detail along the wall so it
+  // never smears, plus strata-ledged tilt for crisp light/dark rock bands.
+  let gBump = vec2f(vnoise(p.xz * 1.7) - 0.5, vnoise(p.xz * 1.7 + vec2f(9.3, 4.1)) - 0.5);
+  let bumpZ = vec2f(
+    vnoise(vec2f(p.x * 1.05, p.y * 1.05)) - 0.5 + (vnoise(vec2f(p.x * 2.7 + 3.1, p.y * 2.7 + 1.7)) - 0.5) * 0.45,
+    vnoise(vec2f(p.x * 1.05 + 8.1, p.y * 1.05 + 3.3)) - 0.5 + (vnoise(vec2f(p.x * 2.7 + 6.2, p.y * 2.7 + 7.9)) - 0.5) * 0.45,
+  );
+  let bumpX = vec2f(
+    vnoise(vec2f(p.z * 1.05 + 2.4, p.y * 1.05 - 4.7)) - 0.5 + (vnoise(vec2f(p.z * 2.7 + 5.1, p.y * 2.7 - 2.2)) - 0.5) * 0.45,
+    vnoise(vec2f(p.z * 1.05 + 9.3, p.y * 1.05 + 1.1)) - 0.5 + (vnoise(vec2f(p.z * 2.7 + 1.8, p.y * 2.7 + 4.6)) - 0.5) * 0.45,
+  );
+  let wallBump = vec3f(bumpZ.x * (1.0 - sideBlend), mix(bumpZ.y, bumpX.y, sideBlend), bumpX.x * sideBlend);
+  let groundBump = vec3f(gBump.x, 0.0, gBump.y);
+  let bumpV = mix(groundBump, wallBump, steep);
+  let bumpStrength = mix(0.42 * detailFade, 0.78 * cliffFade, steep) * (1.0 - wS * 0.55);
+  let strataTilt = (cos(strataCoord * 0.58 + (macroA - 0.5) * 3.2 + p.x * 0.008) * 0.2 +
+    cos(strataCoord * 2.15 + (macroC - 0.5) * 3.8) * 0.1) * steep * cliffFade * wR;
+  var N = normalize(N0 + bumpV * bumpStrength + vec3f(0.0, strataTilt, 0.0));
   N = normalize(N + N0 * 0.001);
 
   let color = shadeSurface(p, N, albedo, rough, 0.0, vec3f(0.0), 1.0, 0.0, 0.0);

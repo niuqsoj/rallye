@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { STAGES, STAGE_ORDER } from '../src/config';
 import { Track } from '../src/track';
 import { generateWorld, makeCrowdMesh, CROWD_PHOTOGRAPHER_POSE, NIGHT_CROWD_ZONE, ROAD_COLS } from '../src/world';
+import { makeTerrainLayers } from '../src/gpu/textures';
 
 describe('track + world generation', () => {
   it('builds all stages', () => {
@@ -26,6 +27,25 @@ describe('track + world generation', () => {
       });
       expect(tr.samples.length).toBeGreaterThan(3000);
       expect(w.terrain.vertices.length).toBeGreaterThan(100000);
+      // High-resolution cliff heightfield: fine grid, plenty of steep rock cells,
+      // and road-centre terrain heights still match the road shelf.
+      expect(tr.cols).toBeGreaterThanOrEqual(380);
+      expect(w.terrain.vertices.length / 8).toBe(tr.cols * tr.rows);
+      let steepCells = 0, maxRoadErr = 0;
+      for (let iz = 1; iz < tr.rows - 1; iz++) {
+        for (let ix = 1; ix < tr.cols - 1; ix++) {
+          const i = iz * tr.cols + ix;
+          const gx = (tr.heights[i + 1] - tr.heights[i - 1]) / (2 * tr.cell);
+          const gz = (tr.heights[i + tr.cols] - tr.heights[i - tr.cols]) / (2 * tr.cell);
+          if (Math.hypot(gx, gz) > 1.2) steepCells++;
+        }
+      }
+      for (let i = 0; i < tr.samples.length; i += 8) {
+        const p = tr.samples[i];
+        maxRoadErr = Math.max(maxRoadErr, Math.abs(tr.heightAt(p.x, p.z) - (p.y - 0.2)));
+      }
+      expect(steepCells).toBeGreaterThan(300);
+      expect(maxRoadErr).toBeLessThan(0.15);
       expect(tr.obstacles.length).toBeGreaterThan(5);
       expect(crowdCount).toBeGreaterThan(50);
       expect(w.flashes.length / 4).toBeGreaterThan(10);
@@ -90,6 +110,33 @@ describe('track + world generation', () => {
       expect(belowTerrain / edgeCount).toBeGreaterThan(0.5);
     }
   }, 60000);
+
+  it('provides five terrain layers with distinct rock and cliff-rock textures', () => {
+    const layers = makeTerrainLayers();
+    expect(layers.length).toBe(5);
+    for (const l of layers) expect([l.width, l.height]).toEqual([256, 256]);
+    // The cliff-rock layer must look distinctly different from the strata rock layer.
+    const a = layers[2].data, b = layers[4].data;
+    let diff = 0, n = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      diff += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+      n += 3;
+    }
+    expect(diff / n).toBeGreaterThan(12);
+    // And the textures must tile seamlessly along both edges (edge row/column match).
+    for (const l of layers) {
+      let seam = 0, seamN = 0;
+      for (let i = 0; i < 256; i++) {
+        for (let c = 0; c < 3; c++) {
+          const top = l.data[(0 * 256 + i) * 4 + c], bottom = l.data[(255 * 256 + i) * 4 + c];
+          const left = l.data[(i * 256 + 0) * 4 + c], right = l.data[(i * 256 + 255) * 4 + c];
+          seam += Math.abs(top - bottom) + Math.abs(left - right); seamN += 2;
+        }
+      }
+      // Seam differences should be comparable to normal neighbouring-pixel noise, not a visible discontinuity.
+      expect(seam / seamN).toBeLessThan(14);
+    }
+  });
 
   it('gives photographers a visible black camera mesh', () => {
     const idle = makeCrowdMesh(0);

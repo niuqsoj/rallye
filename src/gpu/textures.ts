@@ -1,4 +1,5 @@
 import { mulberry32, tileFbm, tileNoise } from '../noise';
+import { smoothstep } from '../math';
 import type { BannerSpec } from '../world';
 
 export interface TextureData {
@@ -14,11 +15,11 @@ export interface UploadedTexture {
 
 const clamp255 = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v);
 
-/** Four 256x256 tile layers (0 grass/asphalt, 1 dirt/gravel, 2 rock/snow, 3 snow/edge). */
-function tileLayers(gen: (tile: number, u: number, v: number) => [number, number, number]): TextureData[] {
+/** 256x256 tile layers (terrain: 5 layers grass/dirt/rock/snow/cliff rock; road: 4 layers). */
+function tileLayers(gen: (tile: number, u: number, v: number) => [number, number, number], layers = 4): TextureData[] {
   const T = 256;
   const out: TextureData[] = [];
-  for (let tile = 0; tile < 4; tile++) {
+  for (let tile = 0; tile < layers; tile++) {
     const data = new Uint8ClampedArray(T * T * 4);
     for (let y = 0; y < T; y++) {
       for (let x = 0; x < T; x++) {
@@ -57,28 +58,71 @@ export function makeTerrainLayers(): TextureData[] {
       return [r, g, b];
     }
     if (tile === 2) {
-      // Rock: warped strata, fine grain and thin cracks instead of heavy blobs.
+      // Stratified rock: warped strata ledges, fine grain and thin tileable cracks.
       const warp = tileFbm(u * 4, v * 4, 4, 3, 71) - 0.5;
-      const strata = Math.sin((v * 7 + warp * 2.4 + tileFbm(u * 2.5, v * 2.5, 3, 2, 89) * 0.8) * Math.PI * 2) * 0.5 + 0.5;
+      const warp2 = tileFbm(u * 2, v * 2, 2, 2, 73) - 0.5;
+      const strataPhase = (v * 7 + warp * 2.2 + warp2 * 1.6) * Math.PI * 2;
+      const ledge = Math.sin(strataPhase);
+      const strata = ledge * 0.5 + 0.5;
       const n = tileFbm(u * 7, v * 7, 7, 4, 83);
       const n2 = tileFbm(u * 18, v * 18, 18, 3, 101);
-      const crack = tileFbm(u * 5 + warp * 0.8, v * 8, 5, 3, 97);
-      const k = 0.58 + n * 0.42 + strata * 0.1 + (n2 - 0.5) * 0.18 + (f - 0.5) * 0.14;
-      let r = 124 * k, g = 120 * k, b = 114 * k;
-      if (crack < 0.23) { r *= 0.78; g *= 0.78; b *= 0.8; }
-      if (crack > 0.72) { r *= 1.08; g *= 1.07; b *= 1.04; }
-      r += (n - 0.5) * 22 + (strata - 0.5) * 10; b += 7;
+      const crack = tileFbm(u * 5 + warp * 0.8, v * 5, 5, 3, 97);
+      const crack2 = tileFbm(u * 11, v * 11 + warp * 0.6, 11, 2, 103);
+      const k = 0.56 + n * 0.44 + strata * 0.18 + (n2 - 0.5) * 0.2 + (f - 0.5) * 0.16;
+      let r = 126 * k, g = 119 * k, b = 110 * k;
+      if (crack < 0.24) { r *= 0.72; g *= 0.72; b *= 0.75; }
+      if (crack2 < 0.2) { r *= 0.82; g *= 0.82; b *= 0.84; }
+      if (crack > 0.7) { r *= 1.12; g *= 1.1; b *= 1.06; }
+      if (ledge > 0.72) { r *= 1.12; g *= 1.1; b *= 1.06; }
+      if (ledge < -0.82) { r *= 0.76; g *= 0.76; b *= 0.78; }
+      r += (n - 0.5) * 20 + (strata - 0.5) * 12; b += 7;
       return [r, g, b];
     }
-    // Snow
-    const n = tileFbm(u * 4, v * 4, 4, 4, 113);
-    const n2 = tileFbm(u * 14, v * 14, 14, 3, 127);
-    const k = 0.88 + n * 0.15 + (n2 - 0.5) * 0.08;
-    let r = 226 * k, g = 234 * k, b = 248 * k;
-    if (f > 0.986) { r = 255; g = 255; b = 255; }
-    if (n2 < 0.34) { r -= 16; g -= 10; b -= 2; }
+    if (tile === 3) {
+      // Snow
+      const n = tileFbm(u * 4, v * 4, 4, 4, 113);
+      const n2 = tileFbm(u * 14, v * 14, 14, 3, 127);
+      const k = 0.88 + n * 0.15 + (n2 - 0.5) * 0.08;
+      let r = 226 * k, g = 234 * k, b = 248 * k;
+      if (f > 0.986) { r = 255; g = 255; b = 255; }
+      if (n2 < 0.34) { r -= 16; g -= 10; b -= 2; }
+      return [r, g, b];
+    }
+    // Fractured blocky cliff rock (periodic Worley cells + fissures + grain).
+    const period = 4;
+    const wu = u + (tileFbm(u * 3, v * 3, 3, 3, 331) - 0.5) * 0.18;
+    const wv = v + (tileFbm(u * 3 + 0.4, v * 3 + 0.2, 3, 3, 337) - 0.5) * 0.18;
+    const X = (((wu % 1) + 1) % 1) * period;
+    const Y = (((wv % 1) + 1) % 1) * period;
+    const ix = Math.floor(X), iy = Math.floor(Y);
+    let f1 = 1e9, f2 = 1e9, cid = 0;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = ix + ox, cy = iy + oy;
+        const wx = ((cx % period) + period) % period, wy = ((cy % period) + period) % period;
+        const jx = tileNoise(wx, wy, period, 347);
+        const jy = tileNoise(wx, wy, period, 349);
+        const dx = cx + 0.18 + 0.64 * jx - X;
+        const dy = cy + 0.18 + 0.64 * jy - Y;
+        const d = Math.hypot(dx, dy);
+        if (d < f1) { f2 = f1; f1 = d; cid = wx + wy * period; } else if (d < f2) { f2 = d; }
+      }
+    }
+    const edge = f2 - f1;
+    const cellSeed = cid % (period * period);
+    const shade = tileNoise(cellSeed % period, Math.floor(cellSeed / period), period, 353);
+    const grain = tileFbm(u * 12, v * 12, 12, 3, 359);
+    const veins = tileFbm(u * 7, v * 7, 7, 2, 367);
+    const crack = 1 - smoothstep(0.015, 0.075, edge);
+    const bevel = smoothstep(0.06, 0.17, edge) * (1 - smoothstep(0.22, 0.4, edge));
+    const faceShade = 0.74 + 0.44 * shade - 0.16 * grain + (veins - 0.5) * 0.22;
+    const warm = 0.5 + 0.5 * tileNoise(cellSeed % period, Math.floor(cellSeed / period), period, 373);
+    let r = (126 + warm * 10) * faceShade, g = (116 + warm * 6) * faceShade, b = (102 + warm * 2) * faceShade;
+    r += bevel * 20 * shade; g += bevel * 16 * shade; b += bevel * 12 * shade;
+    if (crack > 0.01) { const k = 1 - crack * 0.62; r *= k; g *= k; b *= k; }
+    if (f > 0.965) { r += 28; g += 26; b += 22; }
     return [r, g, b];
-  });
+  }, 5);
 }
 
 export function makeRoadLayers(): TextureData[] {
@@ -109,7 +153,7 @@ export function makeRoadLayers(): TextureData[] {
     }
     if (tile === 2) {
       // Packed snow
-      const n = tileFbm(u * 5, v * 12, 5, 4, 271);
+      const n = tileFbm(u * 10, v * 10, 10, 4, 271);
       const n2 = tileFbm(u * 18, v * 18, 18, 3, 283);
       const k = 0.87 + n * 0.15 + (n2 - 0.5) * 0.1;
       let r = 222 * k, g = 230 * k, b = 246 * k;
