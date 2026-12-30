@@ -902,12 +902,19 @@ export class Track {
 
   // Pacenote that should be highlighted for a given s (next upcoming / current).
   upcomingNotes(s: number, count = 3): { note: Pacenote; dist: number }[] {
+    const notes = this.pacenotes;
+    // Notes are sorted by s: binary-search the first note still on screen
+    // (kept until shortly after its corner begins) instead of scanning from the start.
+    const threshold = s - 16;
+    let lo = 0, hi = notes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (notes[mid].s < threshold) lo = mid + 1; else hi = mid;
+    }
     const out: { note: Pacenote; dist: number }[] = [];
-    for (const n of this.pacenotes) {
-      // Keep a note on screen until shortly after its corner begins.
-      if (n.s + 16 < s) continue;
+    for (let i = lo; i < notes.length && out.length < count; i++) {
+      const n = notes[i];
       out.push({ note: n, dist: Math.max(0, n.s - s) });
-      if (out.length >= count) break;
     }
     return out;
   }

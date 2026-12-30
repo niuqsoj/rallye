@@ -24,6 +24,7 @@ const MAX_PARTICLES = 1400;
 
 export class ParticleSystem {
   particles: Particle[] = [];
+  private active: Particle[] = [];
   private cursor = 0;
   budget = 1;
 
@@ -80,7 +81,8 @@ export class ParticleSystem {
 
   /** Pack active particles into instance data [x,y,z,size, r,g,b,alpha] sorted far-to-near. */
   pack(out: Float32Array, camPos: [number, number, number]): number {
-    const active: Particle[] = [];
+    const active = this.active;
+    active.length = 0;
     for (const p of this.particles) if (p.active) active.push(p);
     active.sort((a, b) => {
       const da = (a.x - camPos[0]) ** 2 + (a.y - camPos[1]) ** 2 + (a.z - camPos[2]) ** 2;

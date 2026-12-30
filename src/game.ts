@@ -1,5 +1,5 @@
 import {
-  STAGES, STAGE_ORDER, CARS, CAR_ORDER, QUALITY, QUALITY as QUALITIES, formatTime, formatDelta, stageEnv,
+  STAGES, STAGE_ORDER, CARS, CAR_ORDER, QUALITY, SPLIT_FRACTIONS, formatTime, formatDelta, stageEnv,
   type CarId, type StageId, type ModeId, type DifficultyId, type QualityId, type TimeOfDay, type EnvDef,
 } from './config';
 import { Track, type SurfaceResult } from './track';
@@ -15,6 +15,11 @@ import { InputManager } from './input';
 import { SoundEngine, type AudioState } from './audio';
 import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets } from './rumble';
 import { GameUI } from './ui';
+import {
+  stageMedal, isNewBestTime, champTarget, championshipFinalMedal, cloneChampionship,
+  recordChampionshipRun, championshipTotal, buildTimeAttackResults, buildChampionshipStageResults,
+  buildChampionshipFinalResults, type Medal, type ResultsData, type ChampionshipResultsData,
+} from './results';
 import { t, setLang } from './i18n';
 import {
   loadSettings, saveSettings, loadRecords, saveRecords, recKey, loadChampionship, saveChampionship,
@@ -50,32 +55,6 @@ export interface RaceState {
   wheelSpin: number[];
   resets: number;
   dirt: number;
-}
-
-export interface ResultsData {
-  kind: 'stage' | 'final';
-  stageId: StageId;
-  car: CarId;
-  liveryId: string;
-  mode: ModeId;
-  time?: number;
-  prevBest?: number | null;
-  isNewBest?: boolean;
-  medal?: 'gold' | 'silver' | 'bronze' | 'none';
-  splits: number[];
-  ghostSaved?: boolean;
-  championship?: {
-    difficulty: DifficultyId;
-    times: number[];
-    splits: number[][];
-    total: number;
-    target: number;
-    stageIndex?: number;
-    bestPrev?: number | null;
-    newChampBest?: boolean;
-    finalMedal: 'gold' | 'silver' | 'bronze' | 'none';
-  };
-  buttons: { labelKey: string; action: string; primary?: boolean }[];
 }
 
 interface WorldEntry { track: Track; world: WorldData }
@@ -152,6 +131,7 @@ export class Game {
 
   // perf / dynamic res
   private frameRing: number[] = [];
+  private frameHead = 0;
   adaptiveSteps: { t: number; scale: number; fps: number; dir: 'up' | 'down' }[] = [];
   private adaptAccum = 0; private adaptFrames: number[] = []; private goodStreak = 0; private badStreak = 0;
   cssW = 1; cssH = 1; dpr = 1; renderScale = 1;
@@ -174,9 +154,9 @@ export class Game {
       if (low) this.settings.quality = 'balanced';
     }
     setLang(this.lang);
-    this.renderScale = QUALITIES[this.settings.quality].baseScale;
+    this.renderScale = QUALITY[this.settings.quality].baseScale;
     this.cssW = window.innerWidth; this.cssH = window.innerHeight; this.dpr = window.devicePixelRatio || 1;
-    this.particles.budget = QUALITIES[this.settings.quality].particleBudget;
+    this.particles.budget = QUALITY[this.settings.quality].particleBudget;
     this.ui = new GameUI(this);
     this.cam.mode = this.settings.camera;
     this.cam.baseFov = this.settings.fov;
@@ -225,7 +205,7 @@ export class Game {
     this.ui.render();
   }
 
-  private async loadWorldForStage(stageId: StageId) {
+  private ensureWorld(stageId: StageId): WorldEntry {
     let entry = this.worldCache.get(stageId);
     if (!entry) {
       const def = STAGES[stageId];
@@ -234,9 +214,16 @@ export class Game {
       entry = { track, world };
       this.worldCache.set(stageId, entry);
     }
-    this.renderer.setWorld(entry.world);
+    return entry;
+  }
+
+  private async loadWorldForStage(stageId: StageId) {
+    const entry = this.ensureWorld(stageId);
+    if (this.world !== entry.world) {
+      this.renderer.setWorld(entry.world);
+      this.applyBanners();
+    }
     this.track = entry.track; this.world = entry.world; this.currentWorldId = stageId;
-    this.applyBanners();
   }
 
   private bannerLabels(stageId: StageId): BannerSpec {
@@ -347,7 +334,7 @@ export class Game {
     this.mode = 'championship';
     this.selection.car = ch.car; this.selection.livery = ch.livery; this.selection.difficulty = ch.difficulty;
     this.selection.stage = STAGE_ORDER[clamp(ch.stageIndex, 0, 2)];
-    this.champSnapshot = JSON.parse(JSON.stringify(ch));
+    this.champSnapshot = cloneChampionship(ch);
     this.beginStage(this.selection.stage);
   }
 
@@ -358,7 +345,7 @@ export class Game {
         stageIndex: 0, times: [], splits: [], startedAt: Date.now(),
       };
       this.championship = ch; saveChampionship(ch);
-      this.champSnapshot = JSON.parse(JSON.stringify(ch));
+      this.champSnapshot = cloneChampionship(ch);
       this.selection.stage = STAGE_ORDER[0];
       this.beginStage(this.selection.stage);
     } else {
@@ -373,16 +360,8 @@ export class Game {
     this.input.setCapturing(false);
     this.ui.render();
     await nextPaint();
-    const stageChanged = this.currentWorldId !== stageId || !this.world;
-    let entry = this.worldCache.get(stageId);
-    if (!entry) {
-      const def = STAGES[stageId];
-      const track = new Track(def);
-      const world = generateWorld(track, def, this.bannerLabels(stageId));
-      entry = { track, world };
-      this.worldCache.set(stageId, entry);
-    }
-    if (stageChanged || this.world !== entry.world) {
+    const entry = this.ensureWorld(stageId);
+    if (this.world !== entry.world) {
       this.renderer.setWorld(entry.world);
       this.applyBanners();
     }
@@ -396,7 +375,7 @@ export class Game {
     this.vehicle.consumeEvents();
     this.cam = new DrivingCamera();
     this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake * this.shakeScale(); this.cam.mode = this.settings.camera;
-    this.particles.budget = QUALITIES[this.settings.quality].particleBudget;
+    this.particles.budget = QUALITY[this.settings.quality].particleBudget;
     this.particles.clear();
     resetAutopilot(this.vehicle);
     this.race = this.freshRace();
@@ -488,7 +467,6 @@ export class Game {
     this.lang = resolveLang(this.settings.lang);
     setLang(this.lang);
     this.applyBanners();
-    this.menuPose = this.menuPose;
     if (this.screen === 'race') { this.ui.renderHudStructure(); }
     this.ui.render();
   }
@@ -588,7 +566,7 @@ export class Game {
   restartRace() {
     if (this.screen !== 'race') return;
     if (this.mode === 'championship' && this.champSnapshot) {
-      this.championship = JSON.parse(JSON.stringify(this.champSnapshot)); saveChampionship(this.championship);
+      this.championship = cloneChampionship(this.champSnapshot); saveChampionship(this.championship);
     }
     this.paused = false; this.settingsOpen = false; this.photo.active = false;
     this.beginStage(this.selection.stage);
@@ -614,7 +592,7 @@ export class Game {
     this.audio.click();
     if (act === 'retry') {
       if (this.mode === 'championship' && this.champSnapshot) {
-        this.championship = JSON.parse(JSON.stringify(this.champSnapshot)); saveChampionship(this.championship);
+        this.championship = cloneChampionship(this.champSnapshot); saveChampionship(this.championship);
       }
       this.beginStage(this.selection.stage);
     } else if (act === 'next') {
@@ -622,7 +600,7 @@ export class Game {
       if (ch && ch.stageIndex < 3) {
         this.selection.stage = STAGE_ORDER[ch.stageIndex];
         saveChampionship(ch);
-        if (this.champSnapshot) this.champSnapshot = JSON.parse(JSON.stringify(ch));
+        if (this.champSnapshot) this.champSnapshot = cloneChampionship(ch);
         this.beginStage(this.selection.stage);
       } else this.goTitle();
     } else if (act === 'toGarage') {
@@ -858,7 +836,7 @@ export class Game {
         }
         // sector splits
         if (race.splitIndex < 3) {
-          const fracs = [0.25, 0.5, 0.75];
+          const fracs = SPLIT_FRACTIONS;
           const splitS = tr.startS + (tr.finishS - tr.startS) * fracs[race.splitIndex];
           if (v.s >= splitS) {
             const tn = race.elapsed;
@@ -898,8 +876,6 @@ export class Game {
     // visual wheel spin accumulation (GLB order is FL, FR, RL, RR = physics FR, FL, RR, RL)
     const map = [1, 0, 3, 2];
     for (let i = 0; i < 4; i++) race.wheelSpin[i] += v.wheelOmega[map[i]] * dt;
-    // ghost wheel spin
-    if (race.ghostRec) race.ghostSpin += 0; // advanced in ghost render using elapsed delta
 
     // Gamepad rumble: only off-road roughness and one pulse per barrier/tree impact
     // (on/off via Settings). On-road driving and landings stay silent.
@@ -934,7 +910,6 @@ export class Game {
     const speed = Math.abs(tel.speed);
     const env = this.envForStage(tr.def.id);
     const vel = v.v;
-    const t = this.race.elapsed;
     const rnd = () => Math.random();
     const emitDust = (x: number, y: number, z: number, color: [number, number, number], alpha: number, s0: number, s1: number, life: number, vy: number, back: number, spread: number, grav: number, drag: number) => {
       const f = quatRotate(v.q, [0, 0, 1]);
@@ -999,8 +974,6 @@ export class Game {
         }
       }
     }
-    // menu/unused: silence unused lint
-    void env.snowfall; void t;
   }
 
   private emitLanding(impact: number) {
@@ -1023,21 +996,15 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ finalize
-  private champTargets(d: DifficultyId): number {
-    const sum = (k: 'gold' | 'silver' | 'bronze') => STAGE_ORDER.reduce((a, id) => a + STAGES[id].benchmarks[k], 0);
-    return d === 'elite' ? sum('gold') : d === 'national' ? sum('silver') : sum('bronze');
-  }
-
   private async finalizeStage() {
-    const v = this.vehicle!, stageId = this.selection.stage, carId = this.selection.car, livery = this.selection.livery;
+    const stageId = this.selection.stage, carId = this.selection.car, livery = this.selection.livery;
     const time = this.race.finishTime;
     const def = STAGES[stageId];
     const key = recKey(stageId, carId);
-    const prevRec = this.records.best[key];
-    const prevBest = prevRec?.time ?? null;
-    const isNewBest = prevBest == null || time < prevBest - 0.0005;
+    const prevBest = this.records.best[key]?.time ?? null;
+    const isNewBest = isNewBestTime(time, prevBest);
     const splits = [...this.race.splitTimes];
-    const medal: 'gold' | 'silver' | 'bronze' | 'none' = time <= def.benchmarks.gold ? 'gold' : time <= def.benchmarks.silver ? 'silver' : time <= def.benchmarks.bronze ? 'bronze' : 'none';
+    const medal = stageMedal(time, def.benchmarks);
     let ghostSaved = false;
     if (isNewBest) {
       this.records.best[key] = { time, splits, date: Date.now(), car: carId, livery, ghost: true };
@@ -1047,36 +1014,32 @@ export class Game {
       ghostSaved = true;
     }
     const liveryId = CARS[carId].liveries[livery]?.id ?? CARS[carId].liveries[0].id;
+    const base = { stageId, car: carId, liveryId, time, prevBest, isNewBest, medal, splits, ghostSaved };
     let results: ResultsData;
     const ch = this.championship;
     if (this.mode === 'championship' && ch) {
-      ch.times[ch.stageIndex] = time; ch.splits[ch.stageIndex] = splits; ch.stageIndex++;
-      const total = ch.times.reduce((a, b) => a + (b || 0), 0);
-      const target = this.champTargets(ch.difficulty);
-      const finalMedal: 'gold' | 'silver' | 'bronze' | 'none' = total <= this.champTargets('elite') ? 'gold' : total <= this.champTargets('national') ? 'silver' : total <= this.champTargets('club') ? 'bronze' : 'none';
-      if (ch.stageIndex >= 3) {
-        const prevBestC = this.champBest[ch.difficulty]?.total ?? null;
+      const next = recordChampionshipRun(ch, time, splits);
+      const total = championshipTotal(next);
+      const target = champTarget(next.difficulty);
+      const finalMedal: Medal = championshipFinalMedal(total);
+      if (next.stageIndex >= 3) {
+        const prevBestC = this.champBest[next.difficulty]?.total ?? null;
         const newChampBest = prevBestC == null || total < prevBestC;
-        if (newChampBest) { this.champBest[ch.difficulty] = { total, date: Date.now(), car: carId }; saveChampBest(this.champBest); }
+        if (newChampBest) { this.champBest[next.difficulty] = { total, date: Date.now(), car: carId }; saveChampBest(this.champBest); }
         saveChampionship(null); this.championship = null; this.champSnapshot = null;
-        results = {
-          kind: 'final', stageId, car: carId, liveryId, mode: 'championship', time, prevBest, isNewBest, medal, splits, ghostSaved,
-          championship: { difficulty: ch.difficulty, times: [...ch.times], splits: ch.splits.map(s => [...(s || [])]), total, target, bestPrev: prevBestC, newChampBest, finalMedal },
-          buttons: [{ labelKey: 'results.toGarage', action: 'toGarage', primary: true }, { labelKey: 'results.toMenu', action: 'toMenu' }],
+        const championship: ChampionshipResultsData = {
+          difficulty: next.difficulty, times: next.times, splits: next.splits, total, target, bestPrev: prevBestC, newChampBest, finalMedal,
         };
+        results = buildChampionshipFinalResults(base, championship);
       } else {
-        saveChampionship(ch);
-        results = {
-          kind: 'stage', stageId, car: carId, liveryId, mode: 'championship', time, prevBest, isNewBest, medal, splits, ghostSaved,
-          championship: { difficulty: ch.difficulty, times: [...ch.times], splits: ch.splits.map(s => [...(s || [])]), total, target, stageIndex: ch.stageIndex - 1, finalMedal },
-          buttons: [{ labelKey: 'results.next', action: 'next', primary: true }, { labelKey: 'results.retry', action: 'retry' }, { labelKey: 'results.toMenu', action: 'toMenu' }],
-        };
+        this.championship = next;
+        saveChampionship(next);
+        results = buildChampionshipStageResults(base, {
+          difficulty: next.difficulty, times: next.times, splits: next.splits, total, target, stageIndex: next.stageIndex - 1, finalMedal,
+        });
       }
     } else {
-      results = {
-        kind: 'stage', stageId, car: carId, liveryId, mode: 'timeattack', time, prevBest, isNewBest, medal, splits, ghostSaved,
-        buttons: [{ labelKey: 'results.retry', action: 'retry' }, { labelKey: 'results.toGarage', action: 'toGarage', primary: true }, { labelKey: 'results.toMenu', action: 'toMenu' }],
-      };
+      results = buildTimeAttackResults(base);
     }
     this.results = results;
     this.screen = 'results';
@@ -1180,7 +1143,6 @@ export class Game {
       this.lastCaptureDataUrl = await blobToDataURL(blob);
       this.photo.savedT = 2.0;
       this.ui.toast(t('photo.saved'), 'good');
-      if (this.photo.hideUI) { /* still show a brief badge via photo UI */ }
       this.ui.updatePhotoUI();
     } catch (e) {
       console.error(e);
@@ -1295,7 +1257,7 @@ export class Game {
     const env = stageEnv(def, tod);
     const night = tod === 'night';
     const aspect = this.cssW / Math.max(1, this.cssH);
-    const q = QUALITIES[this.settings.quality];
+    const q = QUALITY[this.settings.quality];
     let camera: CameraState;
     let player: RenderCar;
     let ghost: RenderCar | null = null;
@@ -1325,11 +1287,9 @@ export class Game {
         travel: pose.travel,
       };
       ghost = this.ghostCar();
-      const useCamera = !this.photo.active && !this.paused ? camera : (this.photo.active ? camera : (this.currentCamera ?? camera));
       lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
       dirt = this.race.dirt; speedNorm = clamp(Math.abs(v.telemetry.speed) / 42, 0, 1); braking = clamp(v.brake, 0, 1);
       stageTime = this.race.elapsed; noBlur = this.photo.active || this.race.phase === 'countdown';
-      void useCamera;
     } else {
       const pose = this.menuPose!;
       player = {
@@ -1340,7 +1300,10 @@ export class Game {
       snow = env.snowfall * q.weatherMul * 0.75; dust = env.dustMotes * q.weatherMul;
     }
 
-    const snowLineY = def.id === 'alpine' ? tr.bounds.maxY + 120 : 9999;
+    // No shipped stage uses the terrain snow-line path: snow stages use snowCover,
+    // and alpine's old maxY+120 line was never reached by terrain (it only kept
+    // the shader's snowline fbm4 branch hot on every alpine pixel). Keep it off.
+    const snowLineY = 9999;
     const interiorView = isRace && !this.photo.active && this.cam.mode === 'cockpit';
     const frame: RenderFrame = {
       camera, aspect, env, stage: def, snowLineY,
@@ -1374,9 +1337,6 @@ export class Game {
     const rawDtMs = now - this.lastNow;
     this.lastNow = now;
     const dt = Math.min(0.1, Math.max(0.0005, rawDtMs / 1000));
-    if (rawDtMs > 0.5 && rawDtMs < 60000) {
-      // still count very slow frames in perf
-    }
     this.updateFrameTime(dt);
     this.tick(dt);
     this.renderNow(dt);
@@ -1385,8 +1345,8 @@ export class Game {
     this.input.endFrame();
     // perf + adaptive resolution
     if (document.visibilityState === 'visible' && rawDtMs > 0.1 && rawDtMs < 2000) {
-      this.frameRing.push(rawDtMs);
-      if (this.frameRing.length > 900) this.frameRing.shift();
+      if (this.frameRing.length < 900) this.frameRing.push(rawDtMs);
+      else { this.frameRing[this.frameHead] = rawDtMs; this.frameHead = (this.frameHead + 1) % 900; }
       if (this.screen === 'race' && !this.photo.active && !this.paused && !this.settingsOpen) {
         this.adaptFrames.push(rawDtMs);
         this.adaptAccum += rawDtMs;
@@ -1478,7 +1438,7 @@ export class Game {
       info: () => ({ ...g.renderer.getInfo(), ...g.renderer.adapterInfo, language: g.lang, settings: { ...g.settings }, screen: g.screen, gamepad: g.input.gamepadConnected, fullscreen: g.fullscreen }),
       state: () => g.getStateSummary(),
       perf: () => g.getPerf(),
-      resetPerf: () => { g.frameRing.length = 0; g.adaptiveSteps.length = 0; g.adaptFrames = []; g.adaptAccum = 0; g.goodStreak = 0; g.badStreak = 0; g.perfT0 = performance.now(); },
+      resetPerf: () => { g.frameRing.length = 0; g.frameHead = 0; g.adaptiveSteps.length = 0; g.adaptFrames = []; g.adaptAccum = 0; g.goodStreak = 0; g.badStreak = 0; g.perfT0 = performance.now(); },
       start: async (opts: any = {}) => {
         const { mode = 'timeattack', stage = 'alpine', car = 'aigle', livery = 0, difficulty = 'national', ghost = false, autopilot: auto = false, skipCountdown = false, testInput = null, timeOfDay = null } = opts;
         g.settings.ghost = !!ghost;
@@ -1487,7 +1447,7 @@ export class Game {
         g.ui.render(); // ensure ui exists
         if (mode === 'championship') {
           g.championship = { car, livery, difficulty, stageIndex: 0, times: [], splits: [], startedAt: Date.now() };
-          g.champSnapshot = JSON.parse(JSON.stringify(g.championship));
+          g.champSnapshot = cloneChampionship(g.championship);
           g.selection.stage = stage;
         }
         await g.beginStage(stage);

@@ -285,9 +285,12 @@ export class Renderer {
   private unitMeshes: Record<string, GPUMesh> = {};
   private crowdMeshes: GPUMesh[] = [];
   private carModels = new Map<string, GpuCar>();
-  private meshCache = new Map<{ vertices: Float32Array; indices: Uint32Array }, GPUMesh>();
   private worldRef: WorldData | null = null;
   private useSSR = false;
+  private bannerKey = '';
+  private frameData = new Float32Array(FRAME_FLOATS);
+  private mirrorFrameData = new Float32Array(FRAME_FLOATS);
+  private shadowFrameData = new Float32Array(30);
 
   // stats
   lastFrameInternal = { w: 1, h: 1 };
@@ -691,20 +694,32 @@ export class Renderer {
   // Resource helpers
   // -------------------------------------------------------------------------
   private uploadMesh(data: { vertices: Float32Array; indices: Uint32Array }): GPUMesh {
-    const cached = this.meshCache.get(data);
-    if (cached) return cached;
     const device = this.device;
     const vb = device.createBuffer({ label: 'mesh-vb', size: data.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     const ib = device.createBuffer({ label: 'mesh-ib', size: data.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(vb, 0, data.vertices as any);
     device.queue.writeBuffer(ib, 0, data.indices as any);
-    const mesh = { vb, ib, indexCount: data.indices.length };
-    this.meshCache.set(data, mesh);
-    return mesh;
+    return { vb, ib, indexCount: data.indices.length };
   }
 
   private uploadPropMesh(data: { vertices: Float32Array; indices: Uint32Array }): GPUMesh {
     return this.uploadMesh(data);
+  }
+
+  private destroyMesh(mesh: GPUMesh | null | undefined) {
+    if (!mesh) return;
+    try { mesh.vb.destroy(); mesh.ib.destroy(); } catch { /* ignore */ }
+  }
+
+  private destroyWorldGpu(w: WorldGpu | null) {
+    if (!w) return;
+    this.destroyMesh(w.terrain);
+    this.destroyMesh(w.road);
+    this.destroyMesh(w.props);
+    this.destroyMesh(w.banners);
+    for (const inst of w.instances) { try { inst.gpu.vb.destroy(); } catch { /* ignore */ } }
+    for (const c of w.crowd) { try { c.gpu.vb.destroy(); } catch { /* ignore */ } }
+    for (const f of [w.flashes, w.flashesEnds]) { if (f) { try { f.gpu.vb.destroy(); } catch { /* ignore */ } } }
   }
 
   registerCarModel(model: CarModel) {
@@ -717,25 +732,30 @@ export class Renderer {
   }
 
   private bannerTex: UploadedTexture | null = null;
-  updateBanners(spec: BannerSpec) {
-    if (!this.world) return;
+
+  private uploadBanner(spec: BannerSpec): GPUBindGroup {
+    const key = JSON.stringify(spec);
     try { this.bannerTex?.texture.destroy(); } catch { /* ignore */ }
     const tex = uploadTexture(this.device, makeBannerData(spec), { srgb: true, repeat: false, label: 'banner-atlas', anisotropy: 4, mips: true });
     this.bannerTex = tex;
-    this.world.bannerBG = this.device.createBindGroup({ layout: this.b2TexLayout, entries: [{ binding: 0, resource: tex.view }, { binding: 1, resource: tex.sampler }] });
+    this.bannerKey = key;
+    return this.device.createBindGroup({ layout: this.b2TexLayout, entries: [{ binding: 0, resource: tex.view }, { binding: 1, resource: tex.sampler }] });
+  }
+
+  updateBanners(spec: BannerSpec) {
+    if (!this.world) return;
+    if (this.bannerTex && this.bannerKey === JSON.stringify(spec)) return;
+    this.world.bannerBG = this.uploadBanner(spec);
   }
 
   setWorld(world: WorldData) {
+    if (this.worldRef === world && this.world) return;
     const device = this.device;
-    this.worldRef = world;
     const terrain = this.uploadMesh(world.terrain);
     const road = this.uploadMesh(world.road);
     const props = this.uploadMesh(world.props);
     const banners = this.uploadMesh(world.banners);
-    try { this.bannerTex?.texture.destroy(); } catch { /* ignore */ }
-    const bannerTex = uploadTexture(device, makeBannerData(world.bannerSpec), { srgb: true, repeat: false, label: 'banner-atlas', anisotropy: 4, mips: true });
-    this.bannerTex = bannerTex;
-    const bannerBG = device.createBindGroup({ layout: this.b2TexLayout, entries: [{ binding: 0, resource: bannerTex.view }, { binding: 1, resource: bannerTex.sampler }] });
+    const bannerBG = this.uploadBanner(world.bannerSpec);
     const instances = world.instances.map((set) => {
       const vb = device.createBuffer({ label: `inst-${set.kind}`, size: set.data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(vb, 0, set.data as any);
@@ -754,6 +774,8 @@ export class Renderer {
     };
     const flashes = uploadFlashes(world.flashes, 'crowd-flashes');
     const flashesEnds = uploadFlashes(world.flashesEnds, 'crowd-flashes-ends');
+    this.destroyWorldGpu(this.world);
+    this.worldRef = world;
     this.world = { terrain, road, props, banners, instances, crowd, flashes, flashesEnds, bannerBG };
   }
 
@@ -1065,7 +1087,7 @@ export class Renderer {
     if (pCount > 0) device.queue.writeBuffer(this.particleBuffer, 0, this.particleData as any, 0, pCount * 8);
 
     // ---- uniforms ----
-    const F = new Float32Array(FRAME_FLOATS);
+    const F = this.frameData;
     F.set(cam.viewProj, 0);
     F.set(cam.invViewProj, 16);
     F[32] = cam.pos[0]; F[33] = cam.pos[1]; F[34] = cam.pos[2]; F[35] = frame.time;
@@ -1106,7 +1128,8 @@ export class Renderer {
     if (mirrorCam) {
       // Rear-view frame: own camera matrices/size, shadows disabled (reuses the main shadow
       // texture binding with sunShadow() returning 1). Everything else matches the main frame.
-      const Fm = new Float32Array(F);
+      const Fm = this.mirrorFrameData;
+      Fm.set(F);
       Fm.set(mirrorCam.viewProj, 0); Fm.set(mirrorCam.invViewProj, 16);
       Fm[32] = mirrorCam.pos[0]; Fm[33] = mirrorCam.pos[1]; Fm[34] = mirrorCam.pos[2];
       Fm[36] = mirrorCam.right[0]; Fm[37] = mirrorCam.right[1]; Fm[38] = mirrorCam.right[2]; Fm[39] = Math.tan(mirrorCam.fovY / 2);
@@ -1118,7 +1141,7 @@ export class Renderer {
       device.queue.writeBuffer(this.mirrorFrameBuffer, 0, Fm as any, 0, FRAME_FLOATS);
     }
     device.queue.writeBuffer(this.objectBuffer, 0, this.objectData as any, 0, Math.max(1, this.slotCount) * SLOT_FLOATS);
-    const shadowFrameData = new Float32Array(20);
+    const shadowFrameData = this.shadowFrameData;
     for (let c = 0; c < cascadeCount; c++) {
       shadowFrameData.set(casc.mats[c], 0);
       shadowFrameData[16] = 0; shadowFrameData[17] = 0; shadowFrameData[18] = 0; shadowFrameData[19] = frame.time;
@@ -1183,6 +1206,8 @@ export class Renderer {
     const snowCount = Math.min(1500, Math.floor(1500 * frame.weatherSnow));
     const dustCount = Math.min(200, Math.floor(200 * frame.weatherDust));
 
+    const sceneSlots = { terrain: slotTerrain, road: slotRoad, props: slotProps, banner: slotBanner, crowd: slotCrowd, snow: slotSnow, dust: slotDust };
+
     // ---- interior mirror rear-view scene pass (before the main pass; glass samples it) ----
     if (mirrorCam && this.mirrorViews) {
       const mp = enc.beginRenderPass({
@@ -1194,68 +1219,8 @@ export class Renderer {
         depthStencilAttachment: { view: this.mirrorViews.depth, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
       });
       mp.setBindGroup(0, this.bg0Mirror);
-      mp.setPipeline(this.pSky);
-      mp.draw(3);
-      mp.setPipeline(this.pTerrain);
-      mp.setBindGroup(1, this.bgObj, [slotTerrain]);
-      mp.setBindGroup(2, this.bgTerrain);
-      mp.setVertexBuffer(0, world.terrain.vb); mp.setIndexBuffer(world.terrain.ib, 'uint32');
-      mp.drawIndexed(world.terrain.indexCount);
-      mp.setPipeline(this.pRoad);
-      mp.setBindGroup(1, this.bgObj, [slotRoad]);
-      mp.setBindGroup(2, this.bgRoad);
-      mp.setVertexBuffer(0, world.road.vb); mp.setIndexBuffer(world.road.ib, 'uint32');
-      mp.drawIndexed(world.road.indexCount);
-      mp.setPipeline(this.pPropStatic);
-      mp.setBindGroup(1, this.bgObj, [slotProps]);
-      mp.setVertexBuffer(0, world.props.vb); mp.setIndexBuffer(world.props.ib, 'uint32');
-      mp.drawIndexed(world.props.indexCount);
-      mp.setPipeline(this.pPropInst);
-      for (const inst of world.instances) {
-        mp.setBindGroup(1, this.bgObj, [inst.slot]);
-        mp.setVertexBuffer(0, inst.unit.vb);
-        mp.setVertexBuffer(1, inst.gpu.vb);
-        mp.setIndexBuffer(inst.unit.ib, 'uint32');
-        mp.drawIndexed(inst.unit.indexCount, inst.gpu.count);
-      }
-      mp.setPipeline(this.pBanner);
-      mp.setBindGroup(1, this.bgObj, [slotBanner]);
-      mp.setBindGroup(2, world.bannerBG);
-      mp.setVertexBuffer(0, world.banners.vb); mp.setIndexBuffer(world.banners.ib, 'uint32');
-      mp.drawIndexed(world.banners.indexCount);
-      mp.setPipeline(this.pCrowd);
-      mp.setBindGroup(1, this.bgObj, [slotCrowd]);
-      for (const c of world.crowd) {
-        if (!c.gpu.count || (frame.night && !c.ends)) continue;
-        mp.setVertexBuffer(0, c.unit.vb);
-        mp.setVertexBuffer(1, c.gpu.vb);
-        mp.setIndexBuffer(c.unit.ib, 'uint32');
-        mp.drawIndexed(c.unit.indexCount, c.gpu.count);
-      }
-      // Ghost is visible in the mirror; the player's own car is deliberately skipped.
-      if (carDraws.ghost.length) {
-        mp.setPipeline(this.pCarGhost);
-        for (const d of carDraws.ghost) {
-          mp.setBindGroup(1, this.bgObj, [d.slot]);
-          mp.setVertexBuffer(0, d.mesh.vb); mp.setIndexBuffer(d.mesh.ib, 'uint32');
-          mp.drawIndexed(d.mesh.indexCount);
-        }
-      }
-      mp.setPipeline(this.pWeather);
-      if (snowCount > 0) {
-        mp.setBindGroup(1, this.bgObj, [slotSnow]);
-        mp.draw(6 * snowCount);
-      }
-      if (dustCount > 0) {
-        mp.setBindGroup(1, this.bgObj, [slotDust]);
-        mp.draw(6 * dustCount);
-      }
-      const mirrorFlash = frame.night ? world.flashesEnds : world.flashes;
-      if (mirrorFlash && mirrorFlash.count > 0) {
-        mp.setPipeline(this.pFlash);
-        mp.setVertexBuffer(0, mirrorFlash.gpu.vb);
-        mp.draw(6, mirrorFlash.count);
-      }
+      // Ghost and weather remain visible; the player's own car, glass and particles are skipped.
+      this.recordScene(mp, frame, world, carDraws, sceneSlots, mirrorSlots, pCount, snowCount, dustCount, true);
       mp.end();
     }
 
@@ -1269,116 +1234,7 @@ export class Renderer {
       depthStencilAttachment: { view: this.views.depth, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
     scenePass.setBindGroup(0, this.bg0);
-    // sky
-    scenePass.setPipeline(this.pSky);
-    scenePass.draw(3);
-    // terrain
-    scenePass.setPipeline(this.pTerrain);
-    scenePass.setBindGroup(1, this.bgObj, [slotTerrain]);
-    scenePass.setBindGroup(2, this.bgTerrain);
-    scenePass.setVertexBuffer(0, world.terrain.vb); scenePass.setIndexBuffer(world.terrain.ib, 'uint32');
-    scenePass.drawIndexed(world.terrain.indexCount);
-    // road
-    scenePass.setPipeline(this.pRoad);
-    scenePass.setBindGroup(1, this.bgObj, [slotRoad]);
-    scenePass.setBindGroup(2, this.bgRoad);
-    scenePass.setVertexBuffer(0, world.road.vb); scenePass.setIndexBuffer(world.road.ib, 'uint32');
-    scenePass.drawIndexed(world.road.indexCount);
-    // static props
-    scenePass.setPipeline(this.pPropStatic);
-    scenePass.setBindGroup(1, this.bgObj, [slotProps]);
-    scenePass.setVertexBuffer(0, world.props.vb); scenePass.setIndexBuffer(world.props.ib, 'uint32');
-    scenePass.drawIndexed(world.props.indexCount);
-    // instanced nature
-    scenePass.setPipeline(this.pPropInst);
-    for (const inst of world.instances) {
-      scenePass.setBindGroup(1, this.bgObj, [inst.slot]);
-      scenePass.setVertexBuffer(0, inst.unit.vb);
-      scenePass.setVertexBuffer(1, inst.gpu.vb);
-      scenePass.setIndexBuffer(inst.unit.ib, 'uint32');
-      scenePass.drawIndexed(inst.unit.indexCount, inst.gpu.count);
-    }
-    // gantry banners
-    scenePass.setPipeline(this.pBanner);
-    scenePass.setBindGroup(1, this.bgObj, [slotBanner]);
-    scenePass.setBindGroup(2, world.bannerBG);
-    scenePass.setVertexBuffer(0, world.banners.vb); scenePass.setIndexBuffer(world.banners.ib, 'uint32');
-    scenePass.drawIndexed(world.banners.indexCount);
-    // roadside spectators (at night only the start/finish public remains)
-    if (world.crowd.length) {
-      scenePass.setPipeline(this.pCrowd);
-      scenePass.setBindGroup(1, this.bgObj, [slotCrowd]);
-      for (const c of world.crowd) {
-        if (!c.gpu.count || (frame.night && !c.ends)) continue;
-        scenePass.setVertexBuffer(0, c.unit.vb);
-        scenePass.setVertexBuffer(1, c.gpu.vb);
-        scenePass.setIndexBuffer(c.unit.ib, 'uint32');
-        scenePass.drawIndexed(c.unit.indexCount, c.gpu.count);
-      }
-    }
-    // player car (opaque)
-    scenePass.setPipeline(this.pCarOpaque);
-    for (const d of carDraws.opaque) {
-      scenePass.setBindGroup(1, this.bgObj, [d.slot]);
-      scenePass.setVertexBuffer(0, d.mesh.vb); scenePass.setIndexBuffer(d.mesh.ib, 'uint32');
-      scenePass.drawIndexed(d.mesh.indexCount);
-    }
-    // interior rear-view mirror (bezel, stem, glass)
-    if (mirrorSlots && this.mirrorMeshes) {
-      scenePass.setPipeline(this.pMirror);
-      scenePass.setBindGroup(2, this.bgMirrorTex);
-      const mm = this.mirrorMeshes;
-      const drawMirrorPart = (slot: number, mesh: GPUMesh) => {
-        scenePass.setBindGroup(1, this.bgObj, [slot]);
-        scenePass.setVertexBuffer(0, mesh.vb); scenePass.setIndexBuffer(mesh.ib, 'uint32');
-        scenePass.drawIndexed(mesh.indexCount);
-      };
-      drawMirrorPart(mirrorSlots.bezel, mm.bezel);
-      drawMirrorPart(mirrorSlots.stem, mm.stem);
-      drawMirrorPart(mirrorSlots.glass, mm.glass);
-    }
-    // ghost
-    if (carDraws.ghost.length) {
-      scenePass.setPipeline(this.pCarGhost);
-      for (const d of carDraws.ghost) {
-        scenePass.setBindGroup(1, this.bgObj, [d.slot]);
-        scenePass.setVertexBuffer(0, d.mesh.vb); scenePass.setIndexBuffer(d.mesh.ib, 'uint32');
-        scenePass.drawIndexed(d.mesh.indexCount);
-      }
-    }
-    // glass
-    if (carDraws.glass.length) {
-      scenePass.setPipeline(this.pCarGlass);
-      for (const d of carDraws.glass) {
-        scenePass.setBindGroup(1, this.bgObj, [d.slot]);
-        scenePass.setVertexBuffer(0, d.mesh.vb); scenePass.setIndexBuffer(d.mesh.ib, 'uint32');
-        scenePass.drawIndexed(d.mesh.indexCount);
-      }
-    }
-    // particles
-    if (pCount > 0) {
-      scenePass.setPipeline(this.pParticle);
-      scenePass.setBindGroup(1, this.bgObj, [0]);
-      scenePass.setVertexBuffer(0, this.particleBuffer);
-      scenePass.draw(6, pCount);
-    }
-    // ambient snow / dust motes
-    if (snowCount > 0) {
-      scenePass.setPipeline(this.pWeather);
-      scenePass.setBindGroup(1, this.bgObj, [slotSnow]);
-      scenePass.draw(6 * snowCount);
-    }
-    if (dustCount > 0) {
-      scenePass.setPipeline(this.pWeather);
-      scenePass.setBindGroup(1, this.bgObj, [slotDust]);
-      scenePass.draw(6 * dustCount);
-    }
-    const mainFlash = frame.night ? world.flashesEnds : world.flashes;
-    if (mainFlash && mainFlash.count > 0) {
-      scenePass.setPipeline(this.pFlash);
-      scenePass.setVertexBuffer(0, mainFlash.gpu.vb);
-      scenePass.draw(6, mainFlash.count);
-    }
+    this.recordScene(scenePass, frame, world, carDraws, sceneSlots, mirrorSlots, pCount, snowCount, dustCount, false);
     scenePass.end();
 
     // ---- SSR ----
@@ -1439,6 +1295,135 @@ export class Renderer {
 
     device.queue.submit([enc.finish()]);
     this.lastFrameInternal = { w: this.internalW, h: this.internalH };
+  }
+
+  /** Encode the shared opaque/transparent scene draws (used for both the main view and the mirror). */
+  private recordScene(
+    pass: GPURenderPassEncoder,
+    frame: RenderFrame,
+    world: WorldGpu,
+    carDraws: { opaque: Draw[]; glass: Draw[]; ghost: Draw[] },
+    slots: { terrain: number; road: number; props: number; banner: number; crowd: number; snow: number; dust: number },
+    mirrorSlots: { bezel: number; glass: number; stem: number } | null,
+    pCount: number,
+    snowCount: number,
+    dustCount: number,
+    mirror: boolean,
+  ) {
+    // sky
+    pass.setPipeline(this.pSky);
+    pass.draw(3);
+    // terrain
+    pass.setPipeline(this.pTerrain);
+    pass.setBindGroup(1, this.bgObj, [slots.terrain]);
+    pass.setBindGroup(2, this.bgTerrain);
+    pass.setVertexBuffer(0, world.terrain.vb); pass.setIndexBuffer(world.terrain.ib, 'uint32');
+    pass.drawIndexed(world.terrain.indexCount);
+    // road
+    pass.setPipeline(this.pRoad);
+    pass.setBindGroup(1, this.bgObj, [slots.road]);
+    pass.setBindGroup(2, this.bgRoad);
+    pass.setVertexBuffer(0, world.road.vb); pass.setIndexBuffer(world.road.ib, 'uint32');
+    pass.drawIndexed(world.road.indexCount);
+    // static props
+    pass.setPipeline(this.pPropStatic);
+    pass.setBindGroup(1, this.bgObj, [slots.props]);
+    pass.setVertexBuffer(0, world.props.vb); pass.setIndexBuffer(world.props.ib, 'uint32');
+    pass.drawIndexed(world.props.indexCount);
+    // instanced nature
+    pass.setPipeline(this.pPropInst);
+    for (const inst of world.instances) {
+      pass.setBindGroup(1, this.bgObj, [inst.slot]);
+      pass.setVertexBuffer(0, inst.unit.vb);
+      pass.setVertexBuffer(1, inst.gpu.vb);
+      pass.setIndexBuffer(inst.unit.ib, 'uint32');
+      pass.drawIndexed(inst.unit.indexCount, inst.gpu.count);
+    }
+    // gantry banners
+    pass.setPipeline(this.pBanner);
+    pass.setBindGroup(1, this.bgObj, [slots.banner]);
+    pass.setBindGroup(2, world.bannerBG);
+    pass.setVertexBuffer(0, world.banners.vb); pass.setIndexBuffer(world.banners.ib, 'uint32');
+    pass.drawIndexed(world.banners.indexCount);
+    // roadside spectators (at night only the start/finish public remains)
+    if (world.crowd.length) {
+      pass.setPipeline(this.pCrowd);
+      pass.setBindGroup(1, this.bgObj, [slots.crowd]);
+      for (const c of world.crowd) {
+        if (!c.gpu.count || (frame.night && !c.ends)) continue;
+        pass.setVertexBuffer(0, c.unit.vb);
+        pass.setVertexBuffer(1, c.gpu.vb);
+        pass.setIndexBuffer(c.unit.ib, 'uint32');
+        pass.drawIndexed(c.unit.indexCount, c.gpu.count);
+      }
+    }
+    if (!mirror) {
+      // player car (opaque)
+      pass.setPipeline(this.pCarOpaque);
+      for (const d of carDraws.opaque) {
+        pass.setBindGroup(1, this.bgObj, [d.slot]);
+        pass.setVertexBuffer(0, d.mesh.vb); pass.setIndexBuffer(d.mesh.ib, 'uint32');
+        pass.drawIndexed(d.mesh.indexCount);
+      }
+      // interior rear-view mirror (bezel, stem, glass)
+      if (mirrorSlots && this.mirrorMeshes) {
+        pass.setPipeline(this.pMirror);
+        pass.setBindGroup(2, this.bgMirrorTex);
+        const mm = this.mirrorMeshes;
+        const drawMirrorPart = (slot: number, mesh: GPUMesh) => {
+          pass.setBindGroup(1, this.bgObj, [slot]);
+          pass.setVertexBuffer(0, mesh.vb); pass.setIndexBuffer(mesh.ib, 'uint32');
+          pass.drawIndexed(mesh.indexCount);
+        };
+        drawMirrorPart(mirrorSlots.bezel, mm.bezel);
+        drawMirrorPart(mirrorSlots.stem, mm.stem);
+        drawMirrorPart(mirrorSlots.glass, mm.glass);
+      }
+    }
+    // ghost (also visible in the mirror)
+    if (carDraws.ghost.length) {
+      pass.setPipeline(this.pCarGhost);
+      for (const d of carDraws.ghost) {
+        pass.setBindGroup(1, this.bgObj, [d.slot]);
+        pass.setVertexBuffer(0, d.mesh.vb); pass.setIndexBuffer(d.mesh.ib, 'uint32');
+        pass.drawIndexed(d.mesh.indexCount);
+      }
+    }
+    if (!mirror) {
+      // glass
+      if (carDraws.glass.length) {
+        pass.setPipeline(this.pCarGlass);
+        for (const d of carDraws.glass) {
+          pass.setBindGroup(1, this.bgObj, [d.slot]);
+          pass.setVertexBuffer(0, d.mesh.vb); pass.setIndexBuffer(d.mesh.ib, 'uint32');
+          pass.drawIndexed(d.mesh.indexCount);
+        }
+      }
+      // particles
+      if (pCount > 0) {
+        pass.setPipeline(this.pParticle);
+        pass.setBindGroup(1, this.bgObj, [0]);
+        pass.setVertexBuffer(0, this.particleBuffer);
+        pass.draw(6, pCount);
+      }
+    }
+    // ambient snow / dust motes
+    if (snowCount > 0) {
+      pass.setPipeline(this.pWeather);
+      pass.setBindGroup(1, this.bgObj, [slots.snow]);
+      pass.draw(6 * snowCount);
+    }
+    if (dustCount > 0) {
+      pass.setPipeline(this.pWeather);
+      pass.setBindGroup(1, this.bgObj, [slots.dust]);
+      pass.draw(6 * dustCount);
+    }
+    const flash = frame.night ? world.flashesEnds : world.flashes;
+    if (flash && flash.count > 0) {
+      pass.setPipeline(this.pFlash);
+      pass.setVertexBuffer(0, flash.gpu.vb);
+      pass.draw(6, flash.count);
+    }
   }
 
   // -------------------------------------------------------------------------

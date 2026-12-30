@@ -41,6 +41,28 @@ fn terrainTex(layer: i32, base: vec2f, off: vec2f, seedRot: f32, mixNoise: f32) 
   return mix(coarse, fine, 0.34 + 0.2 * mixNoise);
 }
 
+// One explicit-gradient tap for cliff-only layers (called inside a non-uniform
+// steepness branch, so implicit-derivative textureSample is not allowed).
+fn cliffTex(layer: i32, base: vec2f, gradX: vec2f, gradY: vec2f, off: vec2f, seedRot: f32) -> vec3f {
+  let u = rot2(base, seedRot) * 0.15 + off;
+  let gx = rot2(gradX, seedRot) * 0.15;
+  let gy = rot2(gradY, seedRot) * 0.15;
+  return textureSampleGrad(atlasTex, atlasSamp, u, layer, gx, gy).rgb;
+}
+
+// Cheap 2-octave noise with the same mean/range as fbm4 (scaled by 1.25).
+fn fbm2(p0: vec2f) -> f32 {
+  var p = p0;
+  var s = 0.0;
+  var a = 0.5;
+  for (var i = 0; i < 2; i = i + 1) {
+    s = s + a * vnoise(p);
+    p = p * 2.03 + vec2f(17.1, 9.2);
+    a = a * 0.5;
+  }
+  return s * 1.25;
+}
+
 struct FOut {
   @location(0) color: vec4f,
   @location(1) aux: vec4f,
@@ -57,6 +79,13 @@ fn fs(v: VOut) -> FOut {
   let lod = length(p - frame.camPosTime.xyz);
   let detailFade = 1.0 - smoothstep(35.0, 130.0, lod);
   let cliffFade = 1.0 - smoothstep(150.0, 420.0, lod);
+  // Explicit screen-space derivatives for the cliff-only explicit-gradient taps.
+  let dPdx = dpdx(p);
+  let dPdy = dpdy(p);
+  let gradPXx = vec2f(dPdx.z, -dPdx.y) * 1.2;
+  let gradPXy = vec2f(dPdy.z, -dPdy.y) * 1.2;
+  let gradPZx = vec2f(dPdx.x, -dPdx.y) * 1.2;
+  let gradPZy = vec2f(dPdy.x, -dPdy.y) * 1.2;
 
   // Low-frequency fields shared by masks, colour shifts and UV warping so large
   // mountain faces vary continuously instead of repeating the same tile motif.
@@ -95,64 +124,80 @@ fn fs(v: VOut) -> FOut {
   let wR = rockW / total;
   let wS = snowW / total;
 
-  // Warped + rotated dual-scale samples per layer.
+  // Base grass/dirt/snow and flat rock layers (8 implicit-derivative taps in
+  // uniform control flow, same order of cost as the pre-cliff shader).
   var g = terrainTex(0, baseXZ, vec2f(0.0, 0.0), 0.31, macroB);
   var d = terrainTex(1, baseXZ, vec2f(0.3, 0.1), 0.87, macroA);
   var s = terrainTex(3, baseXZ, vec2f(0.4, 0.7), 0.11, macroA);
+  let strataFlat = terrainTex(2, baseXZ, vec2f(0.6, 0.4), 1.39, macroB);
 
-  // Steep faces use triplanar-style cliff projection blended by face normal:
-  // X-facing walls sample (z, y), Z-facing walls sample (x, y), with a large
-  // cliff-space warp so the motif never stretches into vertical streaks.
   let steep = smoothstep(0.24, 0.68, slope);
   let nAbs = abs(N0);
   let wX = nAbs.x * nAbs.x * nAbs.x;
   let wZ = nAbs.z * nAbs.z * nAbs.z;
   let sideBlend = wX / max(wX + wZ, 0.0001);
-  let cliffWarp = vec2f(
-    fbm4(vec2f(p.x * 0.032 + p.y * 0.011, p.z * 0.032 + 8.4)) - 0.5,
-    fbm4(vec2f(p.z * 0.027 - p.y * 0.013 + 3.1, p.x * 0.027 + 5.7)) - 0.5,
-  ) * 14.0;
-  let uvPX = vec2f(p.z, -p.y) + cliffWarp;
-  let uvPZ = vec2f(p.x, -p.y) + cliffWarp.yx;
 
-  // Two rock families: warped stratified rock and fractured blocky cliff rock.
-  let strataX = terrainTex(2, uvPX, vec2f(0.6, 0.4), 1.39, macroB);
-  let strataZ = terrainTex(2, uvPZ, vec2f(0.23, 0.71), 0.72, macroB);
-  let strataCliff = mix(strataZ, strataX, sideBlend);
-  let strataFlat = terrainTex(2, baseXZ, vec2f(0.6, 0.4), 1.39, macroB);
-  let strataTex = mix(strataFlat, strataCliff, steep);
+  // Steep faces add the cliff-only work: triplanar rock projection,
+  // second rock family, world-space strata/fissures/streaks/lichen. Flat ground
+  // skips it entirely (the blend is continuous at steep→0); color projection stays
+  // on at all distances (cliffFade only fades bump/tilt) so distant cliffs do not
+  // revert to stretched flat projection.
+  var r = strataFlat;
+  var cliffTilt = 0.0;
+  if (steep > 0.01) {
+    let cliffWarp = vec2f(
+      (macroC - 0.5) * 0.55 + (vnoise(vec2f(p.x * 0.032 + p.y * 0.011, p.z * 0.032 + 8.4)) - 0.5) * 0.8,
+      (macroB - 0.5) * 0.45 + (vnoise(vec2f(p.z * 0.027 - p.y * 0.013 + 3.1, p.x * 0.027 + 5.7)) - 0.5) * 0.8,
+    ) * 14.0;
+    let uvPX = vec2f(p.z, -p.y) + cliffWarp;
+    let uvPZ = vec2f(p.x, -p.y) + cliffWarp.yx;
 
-  let blockX = terrainTex(4, uvPX * 1.03 + vec2f(0.17, 0.31), vec2f(0.12, 0.53), 0.57, macroA);
-  let blockZ = terrainTex(4, uvPZ * 1.03 + vec2f(0.41, 0.09), vec2f(0.81, 0.26), 1.83, macroA);
-  let blockCliff = mix(blockZ, blockX, sideBlend);
-  let blockTex = mix(strataFlat, blockCliff, steep);
+    let strataX = cliffTex(2, uvPX, gradPXx, gradPXy, vec2f(0.6, 0.4), 1.39);
+    let strataZ = cliffTex(2, uvPZ, gradPZx, gradPZy, vec2f(0.23, 0.71), 0.72);
+    let blockX = cliffTex(4, uvPX * 1.03, gradPXx * 1.03, gradPXy * 1.03, vec2f(0.17, 0.31), 0.57);
+    let blockZ = cliffTex(4, uvPZ * 1.03, gradPZx * 1.03, gradPZy * 1.03, vec2f(0.41, 0.09), 1.83);
+    let strataCliff = mix(strataZ, strataX, sideBlend);
+    let blockCliff = mix(blockZ, blockX, sideBlend);
+    let strataTex = mix(strataFlat, strataCliff, steep);
+    let blockTex = mix(strataFlat, blockCliff, steep);
+    var rockStyle = smoothstep(0.38, 0.58, 0.5 + (macroB - 0.5) * 0.7 + (macroC - 0.5) * 0.24 + (macroA - 0.5) * 0.18);
+    if (cliffFade > 0.01) {
+      let styleN = vnoise(vec2f((p.x + p.z) * 0.018 + 4.1, p.y * 0.04 + 7.3)) * 0.9375;
+      rockStyle = smoothstep(0.38, 0.58, styleN + (macroC - 0.5) * 0.24 + (macroA - 0.5) * 0.18);
+    }
+    r = mix(strataTex, blockTex, rockStyle * 0.86);
 
-  let styleN = fbm4(vec2f((p.x + p.z) * 0.018 + 4.1, p.y * 0.04 + 7.3));
-  let rockStyle = smoothstep(0.38, 0.58, styleN + (macroC - 0.5) * 0.24 + (macroA - 0.5) * 0.18);
-  var r = mix(strataTex, blockTex, rockStyle * 0.86);
+    // World-space strata bands, fracture lines and crevice darkening break up the
+    // cliff at a scale much larger than the tile, independent of wall direction.
+    // Near cliffs only: beyond cliffFade the triplanar projection above stays on,
+    // but the micro detail is skipped (macro B/C still drive family/tone).
+    if (cliffFade > 0.01) {
+      let strataCoord = p.y + (macroB - 0.5) * 20.0;
+      let angA = strataCoord * 0.58 + (macroA - 0.5) * 3.2 + p.x * 0.008;
+      let angB = strataCoord * 2.15 + (macroC - 0.5) * 3.8;
+      let sinA = sin(angA);
+      let cosA = cos(angA);
+      let sinB = sin(angB);
+      let cosB = cos(angB);
+      let bandCoarse = sinA * 0.5 + 0.5;
+      let bandFine = sinB * 0.5 + 0.5;
+      let strataTone = 0.82 + bandCoarse * 0.13 + bandFine * 0.07;
+      let along = mix(p.x, p.z, sideBlend);
+      let fissureField = fbm2(vec2f(along * 0.052 + p.y * 0.017, strataCoord * 0.078 - along * 0.009) + vec2f(6.7, 2.3));
+      let fissure = (1.0 - smoothstep(0.0, 0.062, abs(fissureField - 0.5))) * steep;
+      let creviceField = vnoise(vec2f(along * 0.14 + 9.1, strataCoord * 0.21 + 4.3)) * 0.9375;
+      let crevice = smoothstep(0.28, 0.46, creviceField) * 0.22 * steep;
+      let streakNoise = vnoise(vec2f(along * 0.11 + 2.7, strataCoord * 0.022 + 8.4)) * 0.9375;
+      let streakGate = smoothstep(0.38, 0.62, macroB + (macroA - 0.5) * 0.4);
+      let streak = smoothstep(0.58, 0.78, streakNoise) * streakGate * steep;
+      r = r * strataTone * (1.0 - fissure * 0.44) * (1.0 - crevice) * (1.0 - streak * 0.24);
 
-  // World-space strata bands, fracture lines and crevice darkening break up the
-  // cliff at a scale much larger than the tile, independent of wall direction.
-  let strataCoord = p.y + (fbm4(p.xz * 0.017 + vec2f(2.4, 7.1)) - 0.5) * 18.0;
-  let bandCoarse = sin(strataCoord * 0.58 + (macroA - 0.5) * 3.2 + p.x * 0.008) * 0.5 + 0.5;
-  let bandFine = sin(strataCoord * 2.15 + (macroC - 0.5) * 3.8) * 0.5 + 0.5;
-  let strataTone = 0.82 + bandCoarse * 0.13 + bandFine * 0.07;
-  let along = mix(p.x, p.z, sideBlend);
-  let fissureField = fbm4(vec2f(along * 0.052 + p.y * 0.017, strataCoord * 0.078 - along * 0.009) + vec2f(6.7, 2.3));
-  let fissure = (1.0 - smoothstep(0.0, 0.062, abs(fissureField - 0.5))) * steep;
-  let creviceField = fbm4(vec2f(along * 0.14 + 9.1, strataCoord * 0.21 + 4.3));
-  let crevice = smoothstep(0.28, 0.46, creviceField) * 0.22 * steep;
-  // Sparse elongated mineral / weathering streaks, gated by world noise so they
-  // never become a repeating vertical stripe pattern.
-  let streakNoise = fbm4(vec2f(along * 0.11 + 2.7, strataCoord * 0.022 + 8.4));
-  let streakGate = smoothstep(0.38, 0.62, macroB + (macroA - 0.5) * 0.4);
-  let streak = smoothstep(0.58, 0.78, streakNoise) * streakGate * steep;
-  r = r * strataTone * (1.0 - fissure * 0.44) * (1.0 - crevice) * (1.0 - streak * 0.24);
-
-  // Patchy lichen / moss on rock, denser on ledges than sheer faces.
-  let lichenField = mix(macroB * 0.62 + macroA * 0.38, fbm4(vec2f(along * 0.045 + 3.2, strataCoord * 0.041 + 7.7)), steep);
-  let lichen = smoothstep(0.58, 0.76, lichenField) * (1.0 - steep * 0.45);
-  r = mix(r, r * vec3f(0.7, 0.8, 0.52), lichen * 0.42);
+      let lichenField = mix(macroB * 0.62 + macroA * 0.38, creviceField * 0.62 + streakNoise * 0.38, steep);
+      let lichen = smoothstep(0.58, 0.76, lichenField) * (1.0 - steep * 0.45);
+      r = mix(r, r * vec3f(0.7, 0.8, 0.52), lichen * 0.42);
+      cliffTilt = (cosA * 0.2 + cosB * 0.1) * steep * cliffFade * wR;
+    }
+  }
 
   // Stage palette modulation.
   var grassTint = vec3f(0.86, 0.9, 0.58);
@@ -181,22 +226,29 @@ fn fs(v: VOut) -> FOut {
   // Cliff-aware normal breakup: ground uses horizontal wind-ripple noise,
   // steep faces use projection-aligned two-scale detail along the wall so it
   // never smears, plus strata-ledged tilt for crisp light/dark rock bands.
-  let gBump = vec2f(vnoise(p.xz * 1.7) - 0.5, vnoise(p.xz * 1.7 + vec2f(9.3, 4.1)) - 0.5);
-  let bumpZ = vec2f(
-    vnoise(vec2f(p.x * 1.05, p.y * 1.05)) - 0.5 + (vnoise(vec2f(p.x * 2.7 + 3.1, p.y * 2.7 + 1.7)) - 0.5) * 0.45,
-    vnoise(vec2f(p.x * 1.05 + 8.1, p.y * 1.05 + 3.3)) - 0.5 + (vnoise(vec2f(p.x * 2.7 + 6.2, p.y * 2.7 + 7.9)) - 0.5) * 0.45,
-  );
-  let bumpX = vec2f(
-    vnoise(vec2f(p.z * 1.05 + 2.4, p.y * 1.05 - 4.7)) - 0.5 + (vnoise(vec2f(p.z * 2.7 + 5.1, p.y * 2.7 - 2.2)) - 0.5) * 0.45,
-    vnoise(vec2f(p.z * 1.05 + 9.3, p.y * 1.05 + 1.1)) - 0.5 + (vnoise(vec2f(p.z * 2.7 + 1.8, p.y * 2.7 + 4.6)) - 0.5) * 0.45,
-  );
-  let wallBump = vec3f(bumpZ.x * (1.0 - sideBlend), mix(bumpZ.y, bumpX.y, sideBlend), bumpX.x * sideBlend);
-  let groundBump = vec3f(gBump.x, 0.0, gBump.y);
-  let bumpV = mix(groundBump, wallBump, steep);
+  // Only the relevant sample path is evaluated, and distant fades skip noise entirely.
   let bumpStrength = mix(0.42 * detailFade, 0.78 * cliffFade, steep) * (1.0 - wS * 0.55);
-  let strataTilt = (cos(strataCoord * 0.58 + (macroA - 0.5) * 3.2 + p.x * 0.008) * 0.2 +
-    cos(strataCoord * 2.15 + (macroC - 0.5) * 3.8) * 0.1) * steep * cliffFade * wR;
-  var N = normalize(N0 + bumpV * bumpStrength + vec3f(0.0, strataTilt, 0.0));
+  var bumpV = vec3f(0.0);
+  if (bumpStrength > 0.001) {
+    if (steep > 0.01) {
+      let wc = vec2f(mix(p.x, p.z, sideBlend), p.y);
+      let wbx = vnoise(vec2f(wc.x * 1.05, wc.y * 1.05)) - 0.5 +
+        (vnoise(vec2f(wc.x * 2.7 + 3.1, wc.y * 2.7 + 1.7)) - 0.5) * 0.45;
+      let wby = vnoise(vec2f(wc.x * 1.05 + 8.1, wc.y * 1.05 + 3.3)) - 0.5 +
+        (vnoise(vec2f(wc.x * 2.7 + 6.2, wc.y * 2.7 + 7.9)) - 0.5) * 0.45;
+      let wallBump = vec3f(wbx * (1.0 - sideBlend), wby, wbx * sideBlend);
+      if (steep < 0.99) {
+        let gBump = vec2f(vnoise(p.xz * 1.7) - 0.5, vnoise(p.xz * 1.7 + vec2f(9.3, 4.1)) - 0.5);
+        bumpV = mix(vec3f(gBump.x, 0.0, gBump.y), wallBump, steep);
+      } else {
+        bumpV = wallBump;
+      }
+    } else {
+      let gBump = vec2f(vnoise(p.xz * 1.7) - 0.5, vnoise(p.xz * 1.7 + vec2f(9.3, 4.1)) - 0.5);
+      bumpV = vec3f(gBump.x, 0.0, gBump.y);
+    }
+  }
+  var N = normalize(N0 + bumpV * bumpStrength + vec3f(0.0, cliffTilt, 0.0));
   N = normalize(N + N0 * 0.001);
 
   let color = shadeSurface(p, N, albedo, rough, 0.0, vec3f(0.0), 1.0, 0.0, 0.0);

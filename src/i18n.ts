@@ -2,9 +2,9 @@
 
 export type Lang = 'en' | 'fr';
 
-type Entry = { en: string; fr: string };
+export type TranslationEntry = { en: string; fr: string };
 
-const D: Record<string, Entry> = {
+const D: Record<string, TranslationEntry> = {
   'meta.title': { en: 'RALLYE — Tarmac & Dirt', fr: 'RALLYE — Bitume & Terre' },
   'meta.desc': { en: 'A 3D rally game built directly on WebGPU: three stages, three cars, serious physics.', fr: 'Un jeu de rallye 3D construit directement sur WebGPU : trois spéciales, trois voitures, une physique exigeante.' },
   'banner.start': { en: 'START', fr: 'DÉPART' },
@@ -151,6 +151,8 @@ const D: Record<string, Entry> = {
   'hud.finish': { en: 'Finish', fr: 'Arrivée' },
   'hud.resetHint': { en: 'R · reset to road', fr: 'R · recaler sur la route' },
   'hud.cameraPause': { en: 'C · camera · P · pause', fr: 'C · caméra · P · pause' },
+  'hud.gamepadHint': { en: 'Y · camera · Start · pause', fr: 'Y · caméra · Start · pause' },
+  'hud.coDriver': { en: 'CO-DRIVER', fr: 'CO-PILOTE' },
   'hud.auto': { en: 'AUTO', fr: 'AUTO' },
   'hud.manual': { en: 'MANUAL', fr: 'MANUELLE' },
   'hud.lights': { en: 'Lights', fr: 'Phares' },
@@ -280,6 +282,9 @@ export function setLang(l: Lang) {
 }
 
 export function getLang(): Lang { return current; }
+
+/** Read-only view of all localised entries (used by tests and tooling). */
+export function getTranslations(): Readonly<Record<string, TranslationEntry>> { return D; }
 
 export function t(key: string, vars?: Record<string, string | number>): string {
   const e = D[key];

@@ -1,6 +1,7 @@
 import { t, getLang } from './i18n';
-import { CARS, CAR_ORDER, STAGES, STAGE_ORDER, QUALITY, formatTime, formatDelta, DIFFICULTY_MEDAL, type CarId, type StageId, type QualityId, type DifficultyId, type ModeId } from './config';
-import type { Game, ResultsData } from './game';
+import { CARS, CAR_ORDER, STAGES, STAGE_ORDER, QUALITY, SPLIT_FRACTIONS, formatTime, formatDelta, DIFFICULTY_MEDAL, type CarId, type StageId, type QualityId, type DifficultyId, type ModeId } from './config';
+import type { Game } from './game';
+import type { ResultsData } from './results';
 import type { Track } from './track';
 import type { CarTelemetry } from './types';
 
@@ -32,6 +33,9 @@ export class GameUI {
   private mapGeom: { track: Track; w: number; h: number; dpr: number; scale: number; ox: number; oz: number } | null = null;
   private mapCtx: CanvasRenderingContext2D | null = null;
   private lastFocusKey = '';
+  private cdLights: HTMLElement[] = [];
+  private lastCdLights = -1;
+  private photoUi: HTMLElement | null = null;
 
   constructor(game: Game) {
     this.game = game;
@@ -47,8 +51,12 @@ export class GameUI {
       noteNext: $('#hud-note-next'), noteLabel: $('#hud-note-label'), speed: $('#hud-speed'), gear: $('#hud-gear'), rpm: $('#hud-rpm-fill'),
       mode: $('#hud-mode-chip'), stageName: $('#hud-stage-name'), stageMeta: $('#hud-stage-meta'), stageNum: $('#hud-stage-num'), drive: $('#hud-drive'),
       hint: $('#hud-hint'), toasts: $('#toast'), mapDist: $('#hud-map-dist'),
+      progName: $('#hud-prog-name'), gearLabel: $('#hud-gear-label'), mapLabel: $('#hud-map-label'),
+      finishBig: $('#hud-finish-big'), finishSmall: $('#hud-finish-small'),
     };
     this.mapCanvas = $('#hud-map-canvas') as HTMLCanvasElement;
+    this.cdLights = Array.from(this.root.querySelectorAll('#hud-countdown .cd-lights i')) as HTMLElement[];
+    this.photoUi = $('#photo-ui');
   }
 
   private buildShell() {
@@ -525,18 +533,18 @@ export class GameUI {
     const def = g.track.def;
     const id = def.id;
     const tod = g.timeOfDayFor(id);
+    this.lastHud = {};
+    this.lastCdLights = -1;
     this.setText('stageNum', String(def.number).padStart(2, '0'));
     this.setText('stageName', t(def.nameKey));
     this.setText('stageMeta', `${t('surface.' + def.surface)} · ${(def.lengthTarget / 1000).toFixed(1)} km · ${t(tod === 'night' ? 'time.night' : 'time.day')}`);
-    $('#hud-prog-name').textContent = t(def.nameKey);
-    $('#hud-note-label').textContent = getLang() === 'fr' ? 'CO-PILOTE' : 'CO-DRIVER';
-    $('#hud-gear-label').textContent = t('hud.gear').toUpperCase();
+    this.setText('progName', t(def.nameKey));
+    this.setText('noteLabel', t('hud.coDriver'));
+    this.setText('gearLabel', t('hud.gear').toUpperCase());
     this.setText('drive', t('garage.drive.' + CARS[g.selection.car].drive).toUpperCase());
-    this.setText('hint', g.input.gamepadConnected ? 'Y · camera · Start · pause' : t('hud.cameraPause'));
-    $('#hud-map-label').textContent = t('hud.map').toUpperCase();
+    this.setText('hint', g.input.gamepadConnected ? t('hud.gamepadHint') : t('hud.cameraPause'));
+    this.setText('mapLabel', t('hud.map').toUpperCase());
     this.mapCanvas?.setAttribute('aria-label', t('hud.mapAria'));
-    this.resetMap();
-    this.lastHud = {};
   }
 
   private setText(key: string, text: string) {
@@ -547,7 +555,7 @@ export class GameUI {
 
   updateHUD(dt: number) {
     const g = this.game;
-    if (g.screen !== 'race' || !g.track || !g.vehicle) return;
+    if (g.screen !== 'race' || !g.track || !g.vehicle || g.photo.active) return;
     const el = this.hudCache;
     const tel = g.vehicle.telemetry;
     const def = g.track.def;
@@ -556,10 +564,14 @@ export class GameUI {
     this.setText('time', formatTime(g.paused || race.phase === 'countdown' ? 0 : g.race.elapsed, false));
     // progress
     const prog = Math.max(0, Math.min(1, (tel.s - g.track.startS) / (g.track.finishS - g.track.startS)));
-    el.fill.style.width = `${(prog * 100).toFixed(1)}%`;
-    el.dot.style.left = `${(prog * 100).toFixed(1)}%`;
+    const progPct = `${(prog * 100).toFixed(1)}%`;
+    if (this.lastHud.progWidth !== progPct) {
+      el.fill.style.width = progPct;
+      el.dot.style.left = progPct;
+      this.lastHud.progWidth = progPct;
+    }
     this.setText('pct', `${Math.round(prog * 100)}%`);
-    const nextFrac = g.race.splitIndex < 3 ? [0.25, 0.5, 0.75][g.race.splitIndex] : 1;
+    const nextFrac = g.race.splitIndex < 3 ? SPLIT_FRACTIONS[g.race.splitIndex] : 1;
     this.setText('splitLabel', g.race.splitIndex < 3 ? `${t('results.sector', { n: g.race.splitIndex + 1 })} · ${Math.round(nextFrac * 100)}%` : t('hud.finish'));
     this.setText('lights', g.envForStage(def.id).headlights ? `● ${t('hud.lights')}` : '');
     // minimap + distance to finish
@@ -570,28 +582,35 @@ export class GameUI {
     this.setText('speed', String(kmh));
     this.setText('gear', tel.gear === -1 ? 'R' : String(tel.gear));
     const rpmPct = Math.max(0, Math.min(1, (tel.rpm - 700) / 6900));
-    el.rpm.style.width = `${(rpmPct * 100).toFixed(1)}%`;
-    el.rpm.classList.toggle('redline', tel.rpm > g.vehicle.cfg.redline - 350);
+    const rpmWidth = `${(rpmPct * 100).toFixed(1)}%`;
+    if (this.lastHud.rpmWidth !== rpmWidth) { el.rpm.style.width = rpmWidth; this.lastHud.rpmWidth = rpmWidth; }
+    const redline = tel.rpm > g.vehicle.cfg.redline - 350;
+    if (this.lastHud.redline !== String(redline)) { el.rpm.classList.toggle('redline', redline); this.lastHud.redline = String(redline); }
     this.setText('mode', g.vehicle.autoTransmission ? t('hud.auto') : t('hud.manual'));
     // countdown
     const cd = g.getCountdownDisplay();
-    el.countdown.classList.toggle('show', cd.visible);
-    el.countdown.classList.toggle('go', cd.go);
-    el.cdText.textContent = cd.text;
-    const lights = el.countdown.querySelectorAll('.cd-lights i');
-    lights.forEach((l, i) => l.classList.toggle('on', i < cd.lights));
+    if (this.lastHud.cdShow !== String(cd.visible)) { el.countdown.classList.toggle('show', cd.visible); this.lastHud.cdShow = String(cd.visible); }
+    if (this.lastHud.cdGo !== String(cd.go)) { el.countdown.classList.toggle('go', cd.go); this.lastHud.cdGo = String(cd.go); }
+    this.setText('cdText', cd.text);
+    const lit = cd.visible ? cd.lights : 0;
+    if (this.lastCdLights !== lit) {
+      for (let i = 0; i < this.cdLights.length; i++) this.cdLights[i].classList.toggle('on', i < lit);
+      this.lastCdLights = lit;
+    }
     // finish banner
-    el.finish.classList.toggle('show', race.phase === 'coasting' || (race.phase === 'racing' && race.finished));
-    $('#hud-finish-big').textContent = t('hud.finish').toUpperCase();
-    $('#hud-finish-small').textContent = g.mode === 'championship' ? `${t('diff.' + g.selection.difficulty)} · ${t('garage.round', { n: (g.championship?.stageIndex ?? 0) + 1 })}` : t('hud.timeAttack').toUpperCase();
+    const showFinish = race.phase === 'coasting' || (race.phase === 'racing' && race.finished);
+    if (this.lastHud.finishShow !== String(showFinish)) { el.finish.classList.toggle('show', showFinish); this.lastHud.finishShow = String(showFinish); }
+    this.setText('finishBig', t('hud.finish').toUpperCase());
+    this.setText('finishSmall', g.mode === 'championship' ? `${t('diff.' + g.selection.difficulty)} · ${t('garage.round', { n: (g.championship?.stageIndex ?? 0) + 1 })}` : t('hud.timeAttack').toUpperCase());
     // split delta popup
     if (race.splitPopupT > 0) {
       race.splitPopupT -= dt;
-      el.delta.classList.add('show');
       if (this.lastHud.deltaText !== race.splitPopupText) { el.delta.textContent = race.splitPopupText; this.lastHud.deltaText = race.splitPopupText; }
-      el.delta.className = `timer-delta show ${race.splitPopupCls}`;
-    } else {
+      const cls = `timer-delta show ${race.splitPopupCls}`;
+      if (this.lastHud.deltaCls !== cls) { el.delta.className = cls; this.lastHud.deltaCls = cls; }
+    } else if (this.lastHud.deltaCls !== 'timer-delta') {
       el.delta.className = 'timer-delta';
+      this.lastHud.deltaCls = 'timer-delta';
     }
     // notes
     const notes = g.track.upcomingNotes(tel.s, 3);
@@ -607,23 +626,31 @@ export class GameUI {
         if (n.tightens) mods.push(t('note.tightens')); if (n.opens) mods.push(t('note.opens')); if (n.long) mods.push(t('note.long'));
         mod = mods.join(' · ');
       }
-      el.noteNext.innerHTML = notes.slice(1, 3).map((x, i) => {
+    } else {
+      num = '↑'; dir = t('note.flatout').toUpperCase(); mod = ''; dist = '';
+    }
+    const nextNotes = notes.slice(1, 3);
+    const nextKey = nextNotes.map(x => `${x.note.s}:${Math.round(x.dist / 5)}`).join('|');
+    if (this.lastHud.noteNextKey !== nextKey) {
+      el.noteNext.innerHTML = nextNotes.map((x, i) => {
         const nn = x.note;
         return `<span><i>${i === 0 ? '›' : '›'}</i>${nn.crest ? esc(t('note.crest')) : `${nn.num} ${esc(t(nn.dir > 0 ? 'note.right' : 'note.left'))}`}<em>${Math.round(x.dist / 5) * 5} m</em></span>`;
       }).join('');
-    } else {
-      num = '↑'; dir = t('note.flatout').toUpperCase(); mod = ''; dist = ''; el.noteNext.innerHTML = '';
+      this.lastHud.noteNextKey = nextKey;
     }
     this.setText('noteNum', num); this.setText('noteDir', dir); this.setText('noteMod', mod); this.setText('noteDist', dist);
-    el.noteNum.classList.toggle('crest', notes.length > 0 && notes[0].note.crest);
+    const crest = notes.length > 0 && notes[0].note.crest;
+    if (this.lastHud.noteCrest !== String(crest)) { el.noteNum.classList.toggle('crest', crest); this.lastHud.noteCrest = String(crest); }
     // offroad / reset hint: dim speedo when off road
-    el.hud.classList.toggle('offroad', !tel.onRoad && !tel.airborne);
+    const offroad = !tel.onRoad && !tel.airborne;
+    if (this.lastHud.offroad !== String(offroad)) { el.hud.classList.toggle('offroad', offroad); this.lastHud.offroad = String(offroad); }
   }
 
   flashSplit(text: string, cls: 'good' | 'bad' | 'neutral') {
     const g = this.game;
     g.race.splitPopupText = text; g.race.splitPopupCls = cls; g.race.splitPopupT = 3.2;
     this.lastHud.deltaText = '';
+    this.lastHud.deltaCls = '';
   }
 
   // ------------------------------------------------------------------ pause
@@ -671,7 +698,8 @@ export class GameUI {
 
   updatePhotoUI() {
     const g = this.game;
-    const el = $('#photo-ui');
+    if (!g.photo.active) return;
+    const el = this.photoUi;
     if (!el || el.classList.contains('hidden')) return;
     el.classList.toggle('photo-hidden', g.photo.hideUI);
     const meta = $('.photo-meta b', el);

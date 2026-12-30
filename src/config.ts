@@ -369,6 +369,8 @@ export function stageEnv(def: StageDef, timeOfDay: TimeOfDay = 'day'): EnvDef {
 }
 
 export const STAGE_ORDER: StageId[] = ['alpine', 'forest', 'snow'];
+/** Sector split positions as a fraction of the timed stage length. */
+export const SPLIT_FRACTIONS = [0.25, 0.5, 0.75] as const;
 export const DIFFICULTIES: DifficultyId[] = ['club', 'national', 'elite'];
 
 export const DIFFICULTY_MEDAL: Record<DifficultyId, 'gold' | 'silver' | 'bronze'> = {
