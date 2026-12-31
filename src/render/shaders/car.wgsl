@@ -187,6 +187,26 @@ fn windscreenCrack(p: vec2f, c: vec2f, str: f32, seed: f32) -> vec2f {
   return vec2f(clamp(line, 0.0, 1.0), clamp(chip, 0.0, 1.0));
 }
 
+// Swept sector left clear by one windscreen wiper. geom = pivot xy, restDir xy;
+// sweep = length, current angle (informational), max signed cleared arc, blade half-width.
+fn windscreenWiperSector(p: vec2f, geom: vec4f, sweep: vec4f) -> f32 {
+  let sw = sweep.z;
+  if (abs(sw) < 0.03) { return 0.0; }
+  let q = p - geom.xy;
+  let r = length(q);
+  let len = sweep.x;
+  let halfW = sweep.w;
+  if (r < 0.012 || r > len + 0.06) { return 0.0; }
+  let rel = atan2(q.y, q.x) - atan2(geom.w, geom.z);
+  let a = atan2(sin(rel), cos(rel));
+  let lo = min(0.0, sw);
+  let hi = max(0.0, sw);
+  let edge = atan2(halfW, max(r, 0.06));
+  let ang = smoothstep(lo - edge, lo - edge * 0.15, a) * (1.0 - smoothstep(hi + edge * 0.15, hi + edge, a));
+  let radial = smoothstep(0.010, 0.032, r) * (1.0 - smoothstep(len - 0.014, len + 0.055, r));
+  return clamp(ang * radial, 0.0, 1.0) * smoothstep(0.03, 0.10, abs(sw));
+}
+
 @fragment
 fn fsWindshield(v: VOut) -> @location(0) vec4f {
   let lp = v.localPos;
@@ -217,6 +237,13 @@ fn fsWindshield(v: VOut) -> @location(0) vec4f {
   var col = baseCol * baseA;
   var trans = 1.0 - baseA;
 
+  // Wipers keep the swept arcs clear of dirt and rain beads (maxSweeps is zero
+  // when parked/disabled, so no extra work on dry stages).
+  let wipe0 = windscreenWiperSector(lp.xy, frame.wiperGeom0, frame.wiperSweep0);
+  let wipe1 = windscreenWiperSector(lp.xy, frame.wiperGeom1, frame.wiperSweep1);
+  let wiperMask = max(wipe0, wipe1);
+  let rainAmt = clamp(frame.wiperState.x, 0.0, 1.0);
+
   // Dust film, lower-edge grime, corner build-up and spray specks. Tarmac stays
   // a light haze; gravel/snow/wet stages respond faster to the shared stage dirt.
   var dirtMask = 0.0;
@@ -243,6 +270,7 @@ fn fsWindshield(v: VOut) -> @location(0) vec4f {
     let grime = dust * (0.52 * lower * (0.45 + 0.55 * grain) + 0.20 * corner * (0.40 + 0.60 * streak));
     let wetEdge = dust * wet * 0.20 * lower * lower;
     dirtMask = clamp(film + grime + specks * 0.76 + drops * 0.55 + wetEdge, 0.0, 0.70);
+    dirtMask = dirtMask * (1.0 - wiperMask * 0.95);
   }
   if (dirtMask > 0.002) {
     let snowMode = smoothstep(0.5, 1.0, frame.fogParams.z);
@@ -255,6 +283,27 @@ fn fsWindshield(v: VOut) -> @location(0) vec4f {
     let lit = dirtCol * (skyFill * 1.25 + sunCol * (0.08 + 0.20 * ndl) + cabin);
     col = col + trans * lit * dirtMask;
     trans = trans * (1.0 - dirtMask);
+  }
+
+  // Light-rain beading: pale droplets and thin runnels that wipers sweep away;
+  // inside a cleared arc they slowly return with wipeAge (frame.wiperState.y).
+  if (rainAmt > 0.01) {
+    let beadA = vnoise(vec2f(lp.x * 64.0 + 3.0, lp.y * 46.0 - 7.0));
+    let beadB = vnoise(vec2f(lp.x * 113.0 - 9.0, lp.y * 87.0 + 5.0));
+    let n1 = smoothstep(0.80, 0.90, beadA);
+    let n2 = smoothstep(0.83, 0.92, beadB) * 0.65;
+    let runnel = smoothstep(0.72, 0.86, vnoise(vec2f(lp.x * 38.0 + 11.0, lp.y * 3.2))) * 0.35;
+    let recovery = smoothstep(0.0, 2.6, frame.wiperState.y);
+    let keep = 1.0 - wiperMask * (1.0 - 0.82 * recovery);
+    let beads = clamp((n1 + n2 + runnel) * rainAmt * keep, 0.0, 0.72);
+    if (beads > 0.002) {
+      let ndl = max(dot(N, sunDir), 0.0);
+      let skyFill = frame.ambientSkySat.rgb + frame.ambientGroundContrast.rgb * 0.25;
+      let cabin = mix(vec3f(0.030, 0.028, 0.024), vec3f(0.010, 0.011, 0.014), nightF);
+      let water = vec3f(0.55, 0.66, 0.82) * (skyFill * 0.85 + sunCol * (0.045 + 0.09 * ndl) + cabin);
+      col = col + trans * water * beads * 0.60;
+      trans = trans * (1.0 - beads * 0.46);
+    }
   }
 
   // Cracks from at most three hard impacts. Only evaluated when enabled/a chip

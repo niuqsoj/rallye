@@ -24,6 +24,7 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
   var size: f32;
   var alpha: f32;
   var col: vec3f;
+  var quad: vec3f;
 
   if (mode < 0.5) {
     // Falling snow
@@ -43,7 +44,8 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     size = 0.032 + rnd(idx, 5.0) * 0.042;
     alpha = 0.55 + rnd(idx, 6.0) * 0.35;
     col = vec3f(0.78, 0.85, 0.98);
-  } else {
+    quad = (frame.camRightTan.xyz * c.x + frame.camUpAspect.xyz * c.y) * size;
+  } else if (mode < 1.5) {
     // Sun-lit dust motes
     let area = 15.0;
     let height = 6.5;
@@ -58,11 +60,39 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     size = 0.014 + rnd(idx, 14.0) * 0.024;
     alpha = 0.22 + rnd(idx, 15.0) * 0.35;
     col = vec3f(1.0, 0.8, 0.48);
+    quad = (frame.camRightTan.xyz * c.x + frame.camUpAspect.xyz * c.y) * size;
+  } else {
+    // Light rain streaks: world-anchored slanted line quads falling around the camera.
+    // The camera-position subtraction gives flakes/streaks their true relative velocity.
+    let area = 24.0;
+    let height = 13.0;
+    let rx = rnd(idx, 21.0);
+    let ry = rnd(idx, 22.0);
+    let rz = rnd(idx, 23.0);
+    let speed = 15.5 + rnd(idx, 24.0) * 6.5;
+    let wind = vec3f(2.1, 0.0, 1.15);
+    let dir = normalize(wind + vec3f(0.0, -speed, 0.0));
+    let x = (fract(rx + (t * wind.x - cam.x) / area) - 0.5) * area;
+    let z = (fract(rz + (t * wind.z - cam.z) / area) - 0.5) * area;
+    let y = (fract(ry - (t * speed + cam.y) / height) - 0.46) * height;
+    let head = vec3f(x, y, z);
+    let len = 0.55 + rnd(idx, 25.0) * 0.62;
+    let halfLen = len * 0.5;
+    let width = 0.013 + rnd(idx, 26.0) * 0.015;
+    let toCam = normalize(-head + vec3f(0.0001, 0.0, 0.0));
+    let sideRaw = cross(dir, toCam);
+    let sl = length(sideRaw);
+    let side = select(vec3f(1.0, 0.0, 0.0), sideRaw / max(sl, 1e-4), sl > 0.001);
+    rel = head + dir * halfLen;
+    quad = side * (c.x * width) + dir * (c.y * halfLen);
+    alpha = 0.22 + rnd(idx, 27.0) * 0.28;
+    col = vec3f(0.67, 0.75, 0.87);
   }
-  let fadeArea = select(15.0, 44.0, mode < 0.5) * 0.42;
+  var fadeArea = 15.0 * 0.42;
+  if (mode < 0.5) { fadeArea = 44.0 * 0.42; } else if (mode >= 1.5) { fadeArea = 24.0 * 0.42; }
   let edgeFade = 1.0 - smoothstep(fadeArea, fadeArea + 4.0, length(rel.xz));
   alpha = alpha * edgeFade;
-  let wp = cam + rel + (frame.camRightTan.xyz * c.x + frame.camUpAspect.xyz * c.y) * size;
+  let wp = cam + rel + quad;
   var o: VOut;
   o.clip = frame.viewProj * vec4f(wp, 1.0);
   o.uv = c;

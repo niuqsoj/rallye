@@ -15,6 +15,7 @@ import { InputManager } from './input';
 import { SoundEngine, type AudioState } from './audio';
 import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets } from './rumble';
 import { createWindshieldState, tickWindshield, addWindshieldImpact, type WindshieldState } from './windshield';
+import { weatherProfile, createWiperState, updateWipers, type WiperState } from './wipers';
 import { GameUI } from './ui';
 import {
   stageMedal, isNewBestTime, champTarget, championshipFinalMedal, cloneChampionship,
@@ -57,6 +58,7 @@ export interface RaceState {
   resets: number;
   dirt: number;
   windshield: WindshieldState;
+  wipers: WiperState;
 }
 
 interface WorldEntry { track: Track; world: WorldData }
@@ -190,6 +192,7 @@ export class Game {
       splitIndex: 0, splitTimes: [], splitPopupT: 0, splitPopupText: '', splitPopupCls: 'neutral', recording: [], recTimer: 0,
       ghostRec: null, ghostSpin: 0, wheelSpin: [0, 0, 0, 0], resets: 0, dirt: 0.05,
       windshield: createWindshieldState(),
+      wipers: createWiperState(),
     };
   }
 
@@ -905,6 +908,10 @@ export class Game {
       this.stopRumble();
     }
 
+    // Automatic wipers follow the light weather profile (rain on forest, snow clearing on snow).
+    const wWeather = weatherProfile(tr.def.id, this.timeOfDayFor(tr.def.id) === 'night');
+    if (updateWipers(race.wipers, dt, wWeather, CARS[this.selection.car].wipers.sweep)) this.audio.wiperSweep();
+
     this.lastAlpha = Math.min(1, Math.max(0, this.simAccum / FIXED_DT));
     const carI = v.visualPose(this.lastAlpha);
     this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake * this.shakeScale();
@@ -922,6 +929,7 @@ export class Game {
     const budget = this.particles.budget;
     const speed = Math.abs(tel.speed);
     const env = this.envForStage(tr.def.id);
+    const rain = weatherProfile(tr.def.id, this.timeOfDayFor(tr.def.id) === 'night').rain;
     const vel = v.v;
     const rnd = () => Math.random();
     const emitDust = (x: number, y: number, z: number, color: [number, number, number], alpha: number, s0: number, s1: number, life: number, vy: number, back: number, spread: number, grav: number, drag: number) => {
@@ -959,10 +967,17 @@ export class Game {
           chip(wx, wy, wz, [0.85, 0.9, 1.0], 0.8, 1.4, 3.2, 2.0 + rnd() * 2.0, 1.6);
         }
       } else if (surf === 'gravel') {
+        const wet = rain * 0.68;
         const p = clamp((0.1 + speedN * 0.24 + (off ? 0.35 : 0) + Math.min(0.58, slip * 0.28) + (tel.throttle > 0.3 && isDriven ? 0.16 : 0)) * budget * (isRear ? 1.25 : 0.55), 0, 0.95) * dt * 60;
         if (speed > 2.5 && rnd() < p) {
-          const col: [number, number, number] = off ? [0.4, 0.35, 0.26] : [0.48, 0.41, 0.31];
-          emitDust(wx, wy, wz, col, off ? 0.42 : 0.3, 0.24 + rnd() * 0.2, off ? 1.5 + rnd() * 0.8 : 1.05 + rnd() * 0.8, 0.65 + rnd() * 0.55, 1.1 + speedN * 1.3, 1.4 + rnd() * 2.2, 1.0 + speedN, -0.9, 1.3);
+          const dryCol: [number, number, number] = off ? [0.4, 0.35, 0.26] : [0.48, 0.41, 0.31];
+          const wetCol: [number, number, number] = off ? [0.66, 0.7, 0.75] : [0.72, 0.76, 0.82];
+          const col: [number, number, number] = [lerp(dryCol[0], wetCol[0], wet), lerp(dryCol[1], wetCol[1], wet), lerp(dryCol[2], wetCol[2], wet)];
+          emitDust(wx, wy, wz, col, (off ? 0.42 : 0.3) * (1 - rain * 0.22), 0.24 + rnd() * 0.2, off ? 1.5 + rnd() * 0.8 : 1.05 + rnd() * 0.8, 0.65 + rnd() * 0.55, 1.1 + speedN * 1.3, 1.4 + rnd() * 2.2, 1.0 + speedN, -0.9, 1.3);
+        }
+        // Light-rain rooster tails: pale fine mist kicked up by the rear tyres.
+        if (rain > 0.01 && speed > 4.5 && isRear && rnd() < clamp((0.11 + speedN * 0.26 + Math.min(0.4, slip * 0.16)) * budget * rain * (isDriven ? 1.12 : 0.7), 0, 0.95) * dt * 60) {
+          emitDust(wx, wy, wz, [0.77, 0.82, 0.9], 0.10 + 0.10 * rain, 0.24, 1.15 + speedN * 0.85, 0.42 + rnd() * 0.34, 0.7 + speedN * 0.75, 2.2 + rnd() * 1.6, 1.15 + speedN, -1.7, 1.35);
         }
         const pc = clamp((0.07 + speedN * 0.2 + Math.min(0.5, slip * 0.25) + (tel.throttle > 0.35 && isDriven ? 0.15 : 0) + (off ? 0.2 : 0)) * budget * (isRear ? 1.2 : 0.65), 0, 0.9) * dt * 60;
         if (speed > 3.5 && rnd() < pc) {
@@ -1269,13 +1284,14 @@ export class Game {
     const tod = this.timeOfDayFor(def.id);
     const env = stageEnv(def, tod);
     const night = tod === 'night';
+    const weather = weatherProfile(def.id, night);
     const aspect = this.cssW / Math.max(1, this.cssH);
     const q = QUALITY[this.settings.quality];
     let camera: CameraState;
     let player: RenderCar;
     let ghost: RenderCar | null = null;
     let lights: RenderLight[] = [];
-    let dirt = 0.12, speedNorm = 0, braking = 0, stageTime = 0, snow = env.snowfall * q.weatherMul, dust = env.dustMotes * q.weatherMul, noBlur = false;
+    let dirt = 0.12, speedNorm = 0, braking = 0, stageTime = 0, snow = env.snowfall * q.weatherMul, dust = env.dustMotes * q.weatherMul, rain = weather.rain * q.weatherMul, noBlur = false;
     const carId = this.selection.car;
     const livery = CARS[carId].liveries[this.selection.livery] ?? CARS[carId].liveries[0];
     const views = CARS[carId].views;
@@ -1299,6 +1315,7 @@ export class Game {
         wheels: [0, 1, 2, 3].map(i => ({ steer: 0, spin: this.race.wheelSpin[i] })),
         travel: pose.travel,
         windshieldClip: [CARS[carId].windshield.clipZ, CARS[carId].windshield.clipY],
+        wipers: this.race.wipers.angles,
       };
       ghost = this.ghostCar();
       lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
@@ -1311,7 +1328,7 @@ export class Game {
         wheels: [0, 1, 2, 3].map(() => ({ steer: 0, spin: 0 })),
       };
       lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
-      snow = env.snowfall * q.weatherMul * 0.75; dust = env.dustMotes * q.weatherMul;
+      snow = env.snowfall * q.weatherMul * 0.75; dust = env.dustMotes * q.weatherMul; rain = weather.rain * q.weatherMul * 0.75;
     }
 
     // No shipped stage uses the terrain snow-line path: snow stages use snowCover,
@@ -1325,7 +1342,8 @@ export class Game {
       stageTime, startS: tr.startS, finishS: tr.finishS,
       car: player, ghost, dirt, speedNorm: noBlur && this.photo.active ? 0 : speedNorm, braking,
       headlights: env.headlights && (this.screen === 'race' || this.screen === 'title' || this.screen === 'garage'),
-      lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, noSpeedBlur: noBlur,
+      lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, weatherRain: rain, noSpeedBlur: noBlur,
+      rain: weather.rain, mist: weather.mist, wipers: isRace ? this.race.wipers : null,
       interiorView, night,
       mirror: interiorView ? { anchor: views.mirror, eye: views.eye } : null,
       windshield: interiorView ? this.race.windshield.impacts : null,
@@ -1427,6 +1445,7 @@ export class Game {
   getStateSummary() {
     const v = this.vehicle, tr = this.track;
     const tel = v?.telemetry;
+    const wx = weatherProfile(this.selection.stage, this.currentTimeOfDay() === 'night');
     return {
       screen: this.screen, mode: this.mode, stage: this.selection.stage, car: this.selection.car, livery: this.selection.livery, difficulty: this.selection.difficulty,
       paused: this.paused, settingsOpen: this.settingsOpen, photo: this.photo.active, photoHidden: this.photo.hideUI,
@@ -1439,6 +1458,11 @@ export class Game {
       gamepadRumble: this.settings.gamepadRumble, gamepadHaptics: this.input.gamepadHaptics, rumble: { strong: +this.lastRumble.strong.toFixed(3), weak: +this.lastRumble.weak.toFixed(3) },
       windshieldFx: this.settings.windshieldFx,
       windshield: { dirt: +this.race.dirt.toFixed(3), impacts: this.race.windshield.impacts.map(p => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3), strength: +p.strength.toFixed(3), seed: +p.seed.toFixed(3) })) },
+      weather: { rain: +wx.rain.toFixed(2), mist: +wx.mist.toFixed(2), wiper: wx.wiper },
+      wipers: {
+        active: this.race.wipers.active, phase: +this.race.wipers.phase.toFixed(3), sweeps: this.race.wipers.sweeps,
+        angle0: +this.race.wipers.angles[0].toFixed(3), angle1: +this.race.wipers.angles[1].toFixed(3), wipeAge: +this.race.wipers.wipeAge.toFixed(2),
+      },
       language: this.lang, quality: this.settings.quality, renderScale: this.renderScale, internal: [this.renderer.internalW, this.renderer.internalH],
       canvas: [this.canvas.width, this.canvas.height], fullscreen: this.fullscreen, ghostLoaded: !!this.race.ghostRec, ghostSamples: this.race.ghostRec ? Math.floor(this.race.ghostRec.samples.length / 9) : 0,
       results: this.results ? { kind: this.results.kind, time: this.results.time, medal: this.results.medal, newBest: this.results.isNewBest, championship: this.results.championship ? { total: this.results.championship.total, difficulty: this.results.championship.difficulty, finalMedal: this.results.championship.finalMedal, newChampBest: this.results.championship.newChampBest } : undefined } : null,

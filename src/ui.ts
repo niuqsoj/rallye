@@ -4,6 +4,7 @@ import type { Game } from './game';
 import type { ResultsData } from './results';
 import type { Track } from './track';
 import type { CarTelemetry } from './types';
+import { weatherProfile } from './wipers';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const colorCss = (c: [number, number, number]) => `rgb(${Math.round(Math.pow(Math.max(0, c[0]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[1]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[2]), 1 / 2.2) * 255)})`;
@@ -614,7 +615,8 @@ export class GameUI {
     this.lastCdLights = -1;
     this.setText('stageNum', String(def.number).padStart(2, '0'));
     this.setText('stageName', t(def.nameKey));
-    this.setText('stageMeta', `${t('surface.' + def.surface)} · ${(def.lengthTarget / 1000).toFixed(1)} km · ${t(tod === 'night' ? 'time.night' : 'time.day')}`);
+    const wx = weatherProfile(id, tod === 'night');
+    this.setText('stageMeta', `${t('surface.' + def.surface)} · ${(def.lengthTarget / 1000).toFixed(1)} km · ${t(tod === 'night' ? 'time.night' : 'time.day')}${wx.rain > 0.01 ? ` · ${t('weather.rain')}` : ''}`);
     this.setText('progName', t(def.nameKey));
     this.setText('noteLabel', t('hud.coDriver'));
     this.setText('gearLabel', t('hud.gear').toUpperCase());

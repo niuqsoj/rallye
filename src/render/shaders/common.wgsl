@@ -34,6 +34,11 @@ struct Frame {
   windshield1: vec4f,
   windshield2: vec4f,
   windshieldParams: vec4f, // x = dirt/crack effects enabled
+  wiperGeom0: vec4f,       // pivot xy, rest direction xy (model space)
+  wiperGeom1: vec4f,       // passenger wiper pivot xy, rest direction xy
+  wiperSweep0: vec4f,      // length, current signed angle (rad), max cleared sweep (rad), blade half-width
+  wiperSweep1: vec4f,
+  wiperState: vec4f,       // x = rain strength, y = seconds since last sweep completed
 };
 
 struct Object {

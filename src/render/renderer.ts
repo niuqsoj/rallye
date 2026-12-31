@@ -3,7 +3,7 @@ import {
   v3norm, v3add, v3mul, v3sub, v3cross, v3dot, type V3, type Mat4, type Quat,
 } from '../math';
 import type { EnvDef, LiveryDef, QualityDef, StageDef } from '../config';
-import type { CarModel, CarPart, CarMatKind } from '../gpu/gltf';
+import type { CarModel, CarPart, CarMatKind, WiperGeom } from '../gpu/gltf';
 import type { WorldData, InstanceSet, BannerSpec } from '../world';
 import { makePineMesh, makeBirchMesh, makeRockMesh, makeGrassMesh, makeCrowdMesh } from '../world';
 import {
@@ -54,6 +54,8 @@ export interface RenderCar {
   travel?: number[];
   /** Cockpit windscreen clip in model space: local Z and Y minima selecting the front screen from the canopy glass. */
   windshieldClip?: [number, number];
+  /** Signed wiper angles in radians (wiper_0 driver +X, wiper_1 passenger -X); omitted = parked. */
+  wipers?: [number, number];
 }
 
 export interface RenderFrame {
@@ -85,6 +87,14 @@ export interface RenderFrame {
   windshield?: readonly WindshieldImpact[] | null;
   /** False disables windscreen dirt/cracks while keeping the clean glass film. */
   windshieldFx?: boolean;
+  /** Light rain particle instance weight (0 = none); drives weather.wgsl rain streaks. */
+  weatherRain?: number;
+  /** Light-rain strength (0..1) for wet sheen, windscreen beading and mist tint. */
+  rain?: number;
+  /** Extra mist fraction added to stage fog (0..1). */
+  mist?: number;
+  /** Automatic wiper state for the player's car (mesh angles + shader-cleared arcs). */
+  wipers?: { angles: [number, number]; maxSweeps: [number, number]; rain: number; wipeAge: number } | null;
   /** True when the stage is running at night (drives particle/weather/sky night grading). */
   night?: boolean;
 }
@@ -95,7 +105,7 @@ export interface RendererInfo {
   renderScale: number; adapterFeatures: string[];
 }
 
-const FRAME_FLOATS = 256;
+const FRAME_FLOATS = 288;
 const MAX_SLOTS = 900;
 const SLOT_FLOATS = 64;
 const FRAME_BYTES = FRAME_FLOATS * 4;
@@ -110,7 +120,7 @@ const MIRROR_BEZEL_H = 0.068;
 interface GPUMesh { vb: GPUBuffer; ib: GPUBuffer; indexCount: number; }
 interface GPUInstances { vb: GPUBuffer; count: number; }
 interface GpuCarPart { part: CarPart; mesh: GPUMesh; }
-interface GpuCar { modelId: string; parts: GpuCarPart[]; bounds: { min: V3; max: V3 }; steerAxis: V3 }
+interface GpuCar { modelId: string; parts: GpuCarPart[]; bounds: { min: V3; max: V3 }; steerAxis: V3; wiperGeom: [WiperGeom, WiperGeom] | null }
 interface Draw { mesh: GPUMesh; slot: number; }
 interface WorldGpu {
   terrain: GPUMesh; road: GPUMesh; props: GPUMesh; banners: GPUMesh;
@@ -742,7 +752,7 @@ export class Renderer {
       part: p,
       mesh: this.uploadMesh({ vertices: p.vertices, indices: p.indices }),
     }));
-    this.carModels.set(model.id, { modelId: model.id, parts, bounds: model.bounds, steerAxis: model.steerAxis });
+    this.carModels.set(model.id, { modelId: model.id, parts, bounds: model.bounds, steerAxis: model.steerAxis, wiperGeom: model.wiperGeom });
   }
 
   private bannerTex: UploadedTexture | null = null;
@@ -970,6 +980,14 @@ export class Renderer {
         // positive rotation about the forward-pointing column axis.
         const q = quatFromAxisAngle(gpu.steerAxis, car.steer * 2.4);
         modelM = m4mul(carWorld, m4fromRT(q, part.pivot));
+      } else if (part.role === 'wiper') {
+        // Pivoted windscreen blade: vertices are mesh-local around part.pivot, so always
+        // translate to the pivot and rotate about the outward glass normal by the signed sweep.
+        const g = gpu.wiperGeom?.[part.wiperIndex] ?? null;
+        const ang = car.wipers?.[part.wiperIndex] ?? 0;
+        const axis = g?.axis ?? [0, 0, 1];
+        const q = quatFromAxisAngle(axis, ang);
+        modelM = m4mul(carWorld, m4fromRT(q, part.pivot));
       }
       if (ghost) {
         if (mat.kind === 'glass' || mat.kind === 'interior' || mat.kind === 'chrome' || mat.kind === 'trim' || mat.kind === 'decal') continue;
@@ -1081,6 +1099,7 @@ export class Renderer {
     }
     const slotSnow = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]);
     const slotDust = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [1, 0, 0, 0]);
+    const slotRain = this.allocSlot(ident, [1, 1, 1, 1], [0, 0, 0, 0], [2, 0, 0, 0]);
     const slotCrowd = this.allocSlot(ident, [1, 1, 1, 1], [0.8, 0, 0, 0], [1, 0, 0, 0]);
 
     // Interior rear-view mirror (cockpit only): rear-view camera + glass/bezel/stem slots.
@@ -1121,7 +1140,7 @@ export class Renderer {
     F[60] = env.skyHorizon[0]; F[61] = env.skyHorizon[1]; F[62] = env.skyHorizon[2]; F[63] = env.cloudSharpness;
     F[64] = env.skyGround[0]; F[65] = env.skyGround[1]; F[66] = env.skyGround[2]; F[67] = env.stars;
     F[68] = env.sunGlow[0]; F[69] = env.sunGlow[1]; F[70] = env.sunGlow[2]; F[71] = env.warmth;
-    F[72] = env.fogColor[0]; F[73] = env.fogColor[1]; F[74] = env.fogColor[2]; F[75] = env.fogDensity;
+    F[72] = env.fogColor[0]; F[73] = env.fogColor[1]; F[74] = env.fogColor[2]; F[75] = env.fogDensity * (1 + (frame.mist ?? 0) * 0.30);
     F[76] = env.fogHeightFalloff; F[77] = env.fogBaseHeight; F[78] = env.snowCover; F[79] = env.dustMotes;
     F[80] = env.ambientSky[0]; F[81] = env.ambientSky[1]; F[82] = env.ambientSky[2]; F[83] = env.saturation;
     F[84] = env.ambientGround[0]; F[85] = env.ambientGround[1]; F[86] = env.ambientGround[2]; F[87] = env.contrast;
@@ -1129,7 +1148,7 @@ export class Renderer {
     F[136] = casc.splits[0]; F[137] = casc.splits[1]; F[138] = casc.splits[2]; F[139] = 1 / this.shadowRes;
     F[140] = 0.055; F[141] = 1; F[142] = cascadeCount; F[143] = 1.15;
     F[144] = this.internalW; F[145] = this.internalH; F[146] = 1 / this.internalW; F[147] = 1 / this.internalH;
-    F[148] = TYPE_ID[frame.stage.id] ?? 0; F[149] = env.wetness; F[150] = frame.stage.icePatches; F[151] = frame.snowLineY;
+    F[148] = TYPE_ID[frame.stage.id] ?? 0; F[149] = Math.min(1, env.wetness + (frame.rain ?? 0) * 0.14); F[150] = frame.stage.icePatches; F[151] = frame.snowLineY;
     F[152] = frame.startS; F[153] = frame.finishS; F[154] = env.snowfall; F[155] = frame.headlights ? 1 : 0;
     const cp = frame.car?.p ?? cam.pos;
     F[156] = cp[0]; F[157] = cp[1]; F[158] = cp[2]; F[159] = frame.dirt;
@@ -1155,6 +1174,22 @@ export class Renderer {
       else { F[base] = 0; F[base + 1] = 0; F[base + 2] = 0; F[base + 3] = 0; }
     }
     F[248] = frame.windshieldFx === false ? 0 : 1; F[249] = 0; F[250] = 0; F[251] = 0;
+    // Automatic wipers: geometry for the shader's cleared-arc mask + current signed
+    // sweep angles (mesh rotation uses the same angles) and rain/wipeAge state.
+    const wGeom = frame.car ? this.carModels.get(frame.car.modelId)?.wiperGeom ?? null : null;
+    const wState = frame.wipers;
+    for (let i = 0; i < 2; i++) {
+      const g = wGeom?.[i];
+      const gb = 252 + i * 4, sb = 260 + i * 4;
+      if (g) {
+        F[gb] = g.pivot[0]; F[gb + 1] = g.pivot[1]; F[gb + 2] = g.restDir[0]; F[gb + 3] = g.restDir[1];
+        F[sb] = g.length; F[sb + 1] = wState?.angles?.[i] ?? 0; F[sb + 2] = wState?.maxSweeps?.[i] ?? 0; F[sb + 3] = 0.026;
+      } else {
+        F[gb] = 0; F[gb + 1] = 0; F[gb + 2] = 0; F[gb + 3] = 1;
+        F[sb] = 0.1; F[sb + 1] = 0; F[sb + 2] = 0; F[sb + 3] = 0.026;
+      }
+    }
+    F[268] = frame.rain ?? 0; F[269] = wState?.wipeAge ?? 0; F[270] = 0; F[271] = 0;
     device.queue.writeBuffer(this.frameBuffer, 0, F as any, 0, FRAME_FLOATS);
     if (mirrorCam) {
       // Rear-view frame: own camera matrices/size, shadows disabled (reuses the main shadow
@@ -1236,8 +1271,9 @@ export class Renderer {
 
     const snowCount = Math.min(1500, Math.floor(1500 * frame.weatherSnow));
     const dustCount = Math.min(200, Math.floor(200 * frame.weatherDust));
+    const rainCount = Math.min(1600, Math.floor(1600 * (frame.weatherRain ?? 0)));
 
-    const sceneSlots = { terrain: slotTerrain, road: slotRoad, props: slotProps, banner: slotBanner, crowd: slotCrowd, snow: slotSnow, dust: slotDust };
+    const sceneSlots = { terrain: slotTerrain, road: slotRoad, props: slotProps, banner: slotBanner, crowd: slotCrowd, snow: slotSnow, dust: slotDust, rain: slotRain };
 
     // ---- interior mirror rear-view scene pass (before the main pass; glass samples it) ----
     if (mirrorCam && this.mirrorViews) {
@@ -1251,7 +1287,7 @@ export class Renderer {
       });
       mp.setBindGroup(0, this.bg0Mirror);
       // Ghost and weather remain visible; the player's own car, glass and particles are skipped.
-      this.recordScene(mp, frame, world, carDraws, sceneSlots, mirrorSlots, pCount, snowCount, dustCount, true);
+      this.recordScene(mp, frame, world, carDraws, sceneSlots, mirrorSlots, pCount, snowCount, dustCount, rainCount, true);
       mp.end();
     }
 
@@ -1265,7 +1301,7 @@ export class Renderer {
       depthStencilAttachment: { view: this.views.depth, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
     scenePass.setBindGroup(0, this.bg0);
-    this.recordScene(scenePass, frame, world, carDraws, sceneSlots, mirrorSlots, pCount, snowCount, dustCount, false);
+    this.recordScene(scenePass, frame, world, carDraws, sceneSlots, mirrorSlots, pCount, snowCount, dustCount, rainCount, false);
     scenePass.end();
 
     // ---- SSR ----
@@ -1334,11 +1370,12 @@ export class Renderer {
     frame: RenderFrame,
     world: WorldGpu,
     carDraws: { opaque: Draw[]; glass: Draw[]; windshield: Draw[]; ghost: Draw[] },
-    slots: { terrain: number; road: number; props: number; banner: number; crowd: number; snow: number; dust: number },
+    slots: { terrain: number; road: number; props: number; banner: number; crowd: number; snow: number; dust: number; rain: number },
     mirrorSlots: { bezel: number; glass: number; stem: number } | null,
     pCount: number,
     snowCount: number,
     dustCount: number,
+    rainCount: number,
     mirror: boolean,
   ) {
     // sky
@@ -1448,6 +1485,11 @@ export class Renderer {
       pass.setPipeline(this.pWeather);
       pass.setBindGroup(1, this.bgObj, [slots.dust]);
       pass.draw(6 * dustCount);
+    }
+    if (rainCount > 0) {
+      pass.setPipeline(this.pWeather);
+      pass.setBindGroup(1, this.bgObj, [slots.rain]);
+      pass.draw(6 * rainCount);
     }
     const flash = frame.night ? world.flashesEnds : world.flashes;
     if (flash && flash.count > 0) {

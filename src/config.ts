@@ -36,6 +36,11 @@ export interface WindshieldDef {
   sightX: number; sightY: number; sightR: number;
 }
 
+/** Automatic cockpit wiper sweep (signed degrees around the outward windscreen normal; parked = 0). */
+export interface WiperDef {
+  sweep: [number, number];
+}
+
 export interface CarDef {
   id: CarId;
   model: string; // glb filename in public/models
@@ -50,6 +55,8 @@ export interface CarDef {
   views: CarViews;
   /** Front windscreen clip/placement bounds (canopy stations at the roof header, measured from the GLBs). */
   windshield: WindshieldDef;
+  /** Signed max sweep angles for wiper_0 (driver +X side, negative) and wiper_1 (passenger -X side, positive). */
+  wipers: WiperDef;
   liveries: LiveryDef[];
   physics: {
     mass: number;
@@ -203,6 +210,7 @@ const AIGLE: CarDef = {
   views: { eye: [0.36, 1.225, -0.29], hood: [0.0, 1.005, 1.07], mirror: [0.0, 1.305, 0.32] },
   // Windscreen: canopy front stations z > 0.25 (roof header at f=0.27), belt at y ≈ 0.90.
   windshield: { clipZ: 0.25, clipY: 0.90, xMin: -0.48, xMax: 0.45, yMin: 1.04, yMax: 1.20, sightX: 0.34, sightY: 1.14, sightR: 0.14 },
+  wipers: { sweep: [-58, 54] },
   liveries: [
     { id: 'bleu', primary: [0.035, 0.16, 0.48], secondary: [0.92, 0.9, 0.84], rim: [0.9, 0.88, 0.82] },
     { id: 'rouge', primary: [0.62, 0.055, 0.035], secondary: [0.93, 0.86, 0.68], rim: [0.13, 0.13, 0.14] },
@@ -232,6 +240,7 @@ const NORD: CarDef = {
   views: { eye: [0.36, 1.185, -0.51], hood: [0.0, 0.975, 0.65], mirror: [0.0, 1.22, 0.08] },
   // Windscreen: canopy front stations z > 0.00 (roof header at f=0.005), belt at y ≈ 0.88.
   windshield: { clipZ: 0.0, clipY: 0.88, xMin: -0.44, xMax: 0.42, yMin: 1.00, yMax: 1.17, sightX: 0.34, sightY: 1.10, sightR: 0.14 },
+  wipers: { sweep: [-56, 52] },
   liveries: [
     { id: 'ivoire', primary: [0.86, 0.82, 0.72], secondary: [0.04, 0.22, 0.14], rim: [0.74, 0.72, 0.66] },
     { id: 'noir', primary: [0.045, 0.05, 0.055], secondary: [0.85, 0.52, 0.08], rim: [0.72, 0.6, 0.26] },
@@ -261,6 +270,7 @@ const VIF: CarDef = {
   views: { eye: [0.36, 1.225, -0.325], hood: [0.0, 0.97, 1.03], mirror: [0.0, 1.255, 0.29] },
   // Windscreen: canopy front stations z > 0.40 (roof header at f=0.405), belt at y ≈ 0.88.
   windshield: { clipZ: 0.40, clipY: 0.88, xMin: -0.45, xMax: 0.43, yMin: 1.01, yMax: 1.18, sightX: 0.34, sightY: 1.11, sightR: 0.14 },
+  wipers: { sweep: [-58, 54] },
   liveries: [
     { id: 'rouge', primary: [0.74, 0.085, 0.04], secondary: [0.92, 0.9, 0.85], rim: [0.9, 0.88, 0.83] },
     { id: 'jaune', primary: [0.92, 0.62, 0.045], secondary: [0.05, 0.05, 0.055], rim: [0.14, 0.14, 0.15] },

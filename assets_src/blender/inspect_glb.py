@@ -10,7 +10,7 @@ import struct
 import sys
 
 REQUIRED_NODES = ["body", "glass", "trim", "interior", "steering_wheel", "lamp_front",
-                  "lamp_rear", "wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"]
+                  "lamp_rear", "wiper_0", "wiper_1", "wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"]
 REQUIRED_MATS = ["paint_primary", "paint_secondary", "glass", "trim", "chrome", "rim",
                  "rubber", "lamp_front", "lamp_rear", "interior", "decal_white", "decal_dark"]
 # Cabin aperture in model space (x half-width, z front/rear): the exported hull must be open
@@ -175,6 +175,19 @@ def inspect(path, verbose=True):
     for n in ('body', 'glass', 'trim', 'interior', 'lamp_front', 'lamp_rear'):
         if n in nd and any(abs(v) > 1e-6 for v in nd[n]['translation']):
             problems.append(n + " has non-zero translation (origin should be ground centre)")
+    # wipers: pivoted nodes (identity rotation/scale) with mesh local to the pivot,
+    # based at the lower front windscreen so the runtime can rotate them about the glass normal.
+    for wn in ('wiper_0', 'wiper_1'):
+        if wn in nd:
+            n = nd[wn]
+            if any(abs(a - b) > 1e-4 for a, b in zip(n['rotation'], [0, 0, 0, 1])):
+                problems.append(wn + " has rotation")
+            if any(abs(a - 1.0) > 1e-4 for a in n['scale']):
+                problems.append(wn + " has scale")
+            if not (n['translation'][1] > 0.75 and n['translation'][2] > 0.20):
+                problems.append("%s pivot not on lower front windscreen: %s" % (wn, n['translation']))
+            if max(abs(v) for v in n['lmin'] + n['lmax']) > 1.0:
+                problems.append(wn + " mesh not pivot-local")
     # steering wheel origin at its own centre: bounds centred around origin
     if 'steering_wheel' in nd:
         n = nd['steering_wheel']

@@ -1,6 +1,7 @@
 // Fully procedural WebAudio soundtrack: engine, tyres, wind, impacts and a
 // quiet ambient pad. No audio files required.
 import type { StageId } from './config';
+import { weatherProfile } from './wipers';
 
 /** Stage/time-of-day ambience mix: relative wind bed, bird/cricket call rates and crowd voices. */
 export interface AmbientProfile {
@@ -57,6 +58,7 @@ export class SoundEngine {
   private windGain!: GainNode; private windFilter!: BiquadFilterNode;
   private crowdGain!: GainNode; private crowdFilterA!: BiquadFilterNode; private crowdFilterB!: BiquadFilterNode;
   private ambWindGain!: GainNode; private ambWindFilter!: BiquadFilterNode;
+  private rainGain!: GainNode; private rainFilter!: BiquadFilterNode;
   private nextBirdAt = 0; private nextYellAt = 0; private nextCricketAt = 0;
   private ambStage: StageId = 'alpine'; private ambNight = false;
   private ambCounts = { birds: 0, yells: 0, crickets: 0 };
@@ -146,6 +148,12 @@ export class SoundEngine {
       this.ambWindFilter = ctx.createBiquadFilter(); this.ambWindFilter.type = 'bandpass'; this.ambWindFilter.frequency.value = 480; this.ambWindFilter.Q.value = 0.42;
       this.ambWindGain = ctx.createGain(); this.ambWindGain.gain.value = 0.0001;
       ambWind.connect(this.ambWindFilter); this.ambWindFilter.connect(this.ambWindGain); this.ambWindGain.connect(this.sfx); ambWind.start();
+
+      // ---- light-rain hiss (forest rain, silent on dry/snow stages) ----
+      const rain = ctx.createBufferSource(); rain.buffer = buf; rain.loop = true; rain.playbackRate.value = 1.35;
+      this.rainFilter = ctx.createBiquadFilter(); this.rainFilter.type = 'bandpass'; this.rainFilter.frequency.value = 1750; this.rainFilter.Q.value = 0.42;
+      this.rainGain = ctx.createGain(); this.rainGain.gain.value = 0.0001;
+      rain.connect(this.rainFilter); this.rainFilter.connect(this.rainGain); this.rainGain.connect(this.sfx); rain.start();
 
       // ---- turbo whistle ----
       this.turboOsc = ctx.createOscillator(); this.turboOsc.type = 'sine'; this.turboOsc.frequency.value = 2000;
@@ -265,9 +273,12 @@ export class SoundEngine {
     this.ambStage = s.stage;
     this.ambNight = !!s.night;
     const prof = ambientProfile(s.stage, s.night);
+    const wx = weatherProfile(s.stage, s.night);
     const gust = 0.64 + 0.22 * Math.sin(t * 0.43 + (s.stage === 'snow' ? 1.7 : s.stage === 'forest' ? 0.9 : 0.2)) + 0.13 * Math.sin(t * 1.27 + 2.1);
     set(this.ambWindFilter.frequency, (s.stage === 'snow' ? 430 : s.stage === 'alpine' ? 520 : 360) + gust * 170 + Math.min(1, speedN) * 190, 0.3);
     set(this.ambWindGain.gain, s.paused ? 0.0001 : prof.wind * gust + Math.min(1, speedN) * 0.018, 0.28);
+    set(this.rainFilter.frequency, 1500 + Math.min(1, speedN) * 700 + wx.rain * 260, 0.2);
+    set(this.rainGain.gain, s.paused ? 0.0001 : wx.rain * (0.040 + Math.min(1, speedN) * 0.022), 0.25);
 
     // turbo
     set(this.turboOsc.frequency, 1500 + s.boost * 2500 + rpm * 0.12, 0.05);
@@ -276,7 +287,7 @@ export class SoundEngine {
     if (!s.inRace) {
       set(this.engGain.gain, 0.0001, 0.2); set(this.intakeGain.gain, 0.0001, 0.2); set(this.surfGain.gain, 0.0001, 0.2);
       set(this.windGain.gain, 0.0001, 0.2); set(this.turboGain.gain, 0.0001, 0.2); set(this.crowdGain.gain, 0.0001, 0.2);
-      set(this.ambWindGain.gain, 0.0001, 0.2);
+      set(this.ambWindGain.gain, 0.0001, 0.2); set(this.rainGain.gain, 0.0001, 0.2);
       this.nextBirdAt = 0; this.nextCricketAt = 0; this.nextYellAt = 0;
       set(this.music.gain, this.volMusic, 0.4);
       set(this.sfx.gain, this.volSfx, 0.08);
@@ -438,6 +449,12 @@ export class SoundEngine {
   }
 
   shift(dir = 1) { this.burst(dir > 0 ? 1600 : 700, 1.2, 0.16, 0.11, dir > 0 ? 900 : 1500); this.tone(130, 0.07, 0.12, 'triangle', 0, 70); }
+  /** Quiet wiper motor hum + blade swish, fired once per completed out-and-back sweep. */
+  wiperSweep() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    this.burst(720, 0.85, 0.58, 0.030, 1080);
+    this.tone(88, 0.52, 0.020, 'triangle', 0, 102);
+  }
   boostOff() { this.burst(2400, 1.6, 0.34, 0.07, 5200); }
   impact(strength: number) {
     const s = Math.min(1, strength);

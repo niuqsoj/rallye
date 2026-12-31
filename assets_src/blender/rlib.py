@@ -426,6 +426,24 @@ def catmull(points, sub=4, closed=False):
     return out
 
 
+def build_cockpit_wiper(part, can, pts, width, out_t, in_t, mat, sub=4, lift=0.004):
+    """Build a windscreen wiper ribbon into `part` in pivot-local coordinates.
+
+    `pts` is the parked (f, k) canopy path; the LAST point becomes the pivot
+    (node origin), so meshes stay around the origin and the runtime rotates the
+    part around the local windscreen normal. Returns the pivot in car space
+    (Blender x, f, z; export maps it to GLB x, y, z).
+    """
+    cs, ns = [], []
+    for p in catmull([(f, k, 0.0) for (f, k) in pts], sub=sub):
+        i = can.station_f(p[0])
+        cs.append(can.p(i, p[1]) + can.n(i, p[1]) * lift)
+        ns.append(can.n(i, p[1]))
+    pivot = cs[-1]
+    sweep_ribbon(part, [c - pivot for c in cs], ns, width, out_t, in_t, mat)
+    return (pivot.x, pivot.y, pivot.z)
+
+
 def prism_z(part, poly_xf, z0, z1, mat, smooth=True):
     """Extrude a closed (x,f) polygon along z."""
     r0 = [(x, f, z0) for (x, f) in poly_xf]

@@ -66,6 +66,7 @@ const D: Record<string, TranslationEntry> = {
   'garage.todNote': { en: 'Set day or night for each circuit.', fr: 'Choisissez jour ou nuit pour chaque spéciale.' },
   'garage.todSwitch': { en: '{stage} — time of day: {time}', fr: '{stage} — moment de la journée : {time}' },
   'time.day': { en: 'Day', fr: 'Jour' },
+  'weather.rain': { en: 'Light rain', fr: 'Pluie légère' },
   'time.night': { en: 'Night', fr: 'Nuit' },
   'garage.stageBest': { en: 'Best with this car', fr: 'Record avec cette voiture' },
   'garage.go.timeattack': { en: 'Start time attack', fr: 'Lancer le chrono' },

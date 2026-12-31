@@ -20,10 +20,19 @@ export interface CarPart {
   material: CarMaterial;
   vertices: Float32Array; // pos3 normal3 (stride 24)
   indices: Uint32Array;
-  role: 'static' | 'wheel' | 'steering';
+  role: 'static' | 'wheel' | 'steering' | 'wiper';
   wheelIndex: number; // 0 FL, 1 FR, 2 RL, 3 RR, -1 otherwise
+  wiperIndex: number; // 0 driver (+X) wiper, 1 passenger (-X) wiper, -1 otherwise
   pivot: V3;
   cabin: boolean; // belongs to the interior / steering-wheel nodes (cabin-space material + cockpit fill)
+}
+
+/** Rest geometry for one cockpit windscreen wiper, used for rotation and shader clearing trails. */
+export interface WiperGeom {
+  pivot: V3; // model-space pivot at the outer/lower end of the parked blade
+  axis: V3; // outward windscreen normal at the pivot (unit)
+  length: number; // pivot-to-tip radius in the model XY plane (metres)
+  restDir: [number, number]; // unit rest direction pivot -> tip in model XY
 }
 
 export interface CarModel {
@@ -34,6 +43,8 @@ export interface CarModel {
   wheelCenters: V3[];
   /** Steering-column axis in model space (unit, pointing forward +Z-ish), derived from the steering-wheel mesh plane. */
   steerAxis: V3;
+  /** Pivoted windscreen wiper geometry (wiper_0 = driver +X side, wiper_1 = passenger -X side); null on fallback cars. */
+  wiperGeom: [WiperGeom, WiperGeom] | null;
 }
 
 function isCabinNode(nodeName: string): boolean {
@@ -73,6 +84,63 @@ function computeSteerAxis(parts: CarPart[]): V3 {
   }
   if (vz < 0) { vx = -vx; vy = -vy; vz = -vz; }
   return [vx, vy, vz];
+}
+
+/**
+ * Derive each wiper's pivot, outward windscreen normal (average vertex normal)
+ * and rest pivot->tip direction/radius in model XY. The Blender builders export
+ * wiper_0 / wiper_1 with node origins at the outer, lower end of the parked
+ * blade, so rotating around `axis` sweeps the blade over the glass.
+ */
+function computeWiperGeom(parts: CarPart[]): [WiperGeom, WiperGeom] | null {
+  const found = [false, false];
+  const pivots: V3[] = [[0, 0, 0], [0, 0, 0]];
+  const pts: number[][][] = [[], []];
+  const bestR = [0, 0];
+  const bestDir: [number, number][] = [[0, -1], [1, 0]];
+  for (const p of parts) {
+    if (p.role !== 'wiper' || (p.wiperIndex !== 0 && p.wiperIndex !== 1)) continue;
+    const i = p.wiperIndex;
+    found[i] = true;
+    pivots[i] = [p.pivot[0], p.pivot[1], p.pivot[2]];
+    const v = p.vertices;
+    for (let j = 0; j < v.length; j += 6) {
+      const x = v[j], y = v[j + 1], z = v[j + 2];
+      pts[i].push([x, y, z]);
+      const r = Math.hypot(x, y);
+      if (r > bestR[i]) { bestR[i] = r; bestDir[i] = [x / Math.max(r, 1e-6), y / Math.max(r, 1e-6)]; }
+    }
+  }
+  if (!found[0] || !found[1]) return null;
+  const make = (i: number): WiperGeom => {
+    // Smallest-variance (plane-normal) axis of the ribbon: the outward windscreen normal.
+    // Average vertex normals cancel on a closed ribbon and are not reliable here.
+    const p = pts[i];
+    let sx = 0, sy = 0, sz = 0;
+    for (const q of p) { sx += q[0]; sy += q[1]; sz += q[2]; }
+    const inv = 1 / Math.max(1, p.length); sx *= inv; sy *= inv; sz *= inv;
+    let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0;
+    for (const q of p) {
+      const x = q[0] - sx, y = q[1] - sy, z = q[2] - sz;
+      cxx += x * x; cxy += x * y; cxz += x * z; cyy += y * y; cyz += y * z; czz += z * z;
+    }
+    const tr = cxx + cyy + czz;
+    const b = [tr - cxx, -cxy, -cxz, -cxy, tr - cyy, -cyz, -cxz, -cyz, tr - czz];
+    let vx = 0.2, vy = 0.5, vz = 0.85;
+    for (let it = 0; it < 96; it++) {
+      const nx = b[0] * vx + b[1] * vy + b[2] * vz;
+      const ny = b[3] * vx + b[4] * vy + b[5] * vz;
+      const nz = b[6] * vx + b[7] * vy + b[8] * vz;
+      const l = Math.hypot(nx, ny, nz);
+      if (l < 1e-12) break;
+      vx = nx / l; vy = ny / l; vz = nz / l;
+    }
+    let axis: V3 = [vx, vy, vz];
+    // Outward normal points up/forward (+Y/+Z); keep the rotation sign convention stable.
+    if (axis[1] + axis[2] < 0) axis = [-axis[0], -axis[1], -axis[2]];
+    return { pivot: pivots[i], axis, length: bestR[i], restDir: bestDir[i] };
+  };
+  return [make(0), make(1)];
 }
 
 function classifyMaterial(matName: string, nodeName: string): CarMatKind {
@@ -177,16 +245,19 @@ function makeMaterial(json: any, matIndex: number | undefined, matName: string, 
   };
 }
 
-function roleInfo(name: string): { role: CarPart['role']; wheel: number } {
+function roleInfo(name: string): { role: CarPart['role']; wheel: number; wiper: number } {
   const n = name.toLowerCase();
-  if (/steer/.test(n)) return { role: 'steering', wheel: -1 };
+  // Wiper indices first: `wiper_0` is the driver (+X) blade, `wiper_1` the passenger (-X) blade.
+  const pm = /(?:^|[_ -])wiper[_ -]?([01])(?:$|[._ -])/.exec(n);
+  if (pm) return { role: 'wiper', wheel: -1, wiper: pm[1] === '0' ? 0 : 1 };
+  if (/steer/.test(n)) return { role: 'steering', wheel: -1, wiper: -1 };
   const wm = /(?:^|[_ -])wheel[_ -]?(fl|fr|rl|rr)(?:$|[._ -])/.exec(n);
   if (wm) {
     const key = wm[1];
     const wheel = key === 'fl' ? 0 : key === 'fr' ? 1 : key === 'rl' ? 2 : 3;
-    return { role: 'wheel', wheel };
+    return { role: 'wheel', wheel, wiper: -1 };
   }
-  return { role: 'static', wheel: -1 };
+  return { role: 'static', wheel: -1, wiper: -1 };
 }
 
 export async function loadCarModel(id: string, url: string): Promise<CarModel> {
@@ -225,12 +296,12 @@ export function parseGlb(id: string, buf: ArrayBuffer): CarModel {
   const wheelCenters: V3[] = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
 
   // Merge buckets: static parts share buffers by material signature; dynamic parts per node+material.
-  const buckets = new Map<string, { meta: CarMaterial; role: CarPart['role']; wheel: number; pivot: V3; name: string; cabin: boolean; pos: number[]; nrm: number[]; idx: number[] }>();
+  const buckets = new Map<string, { meta: CarMaterial; role: CarPart['role']; wheel: number; wiper: number; pivot: V3; name: string; cabin: boolean; pos: number[]; nrm: number[]; idx: number[] }>();
 
   const scene = json.scenes?.[json.scene ?? 0];
   const roots: number[] = scene?.nodes ?? json.nodes?.map((_: any, i: number) => i) ?? [];
 
-  const visit = (nodeIdx: number, parent: Mat4, inherited: { role: CarPart['role']; wheel: number; cabin: boolean } | null) => {
+  const visit = (nodeIdx: number, parent: Mat4, inherited: { role: CarPart['role']; wheel: number; wiper: number; cabin: boolean } | null) => {
     const node = json.nodes[nodeIdx];
     const local = matFromNode(node);
     const world = m4mul(parent, local);
@@ -239,12 +310,17 @@ export function parseGlb(id: string, buf: ArrayBuffer): CarModel {
     const cabin = (inherited?.cabin ?? false) || isCabinNode(nodeName);
     if (node.mesh !== undefined) {
       const r = roleInfo(nodeName);
-      const eff = role ?? { role: 'static' as const, wheel: -1, cabin: false };
-      role = { role: r.role !== 'static' ? r.role : eff.role, wheel: r.role !== 'static' ? r.wheel : eff.wheel, cabin };
+      const eff = role ?? { role: 'static' as const, wheel: -1, wiper: -1, cabin: false };
+      role = {
+        role: r.role !== 'static' ? r.role : eff.role,
+        wheel: r.role !== 'static' ? r.wheel : eff.wheel,
+        wiper: r.role !== 'static' ? r.wiper : eff.wiper,
+        cabin,
+      };
     }
     if (node.mesh !== undefined) {
       const mesh = json.meshes[node.mesh];
-      const effRole = role ?? { role: 'static' as const, wheel: -1, cabin };
+      const effRole = role ?? { role: 'static' as const, wheel: -1, wiper: -1, cabin };
       // pivot from world translation
       const pivot: V3 = [world[12], world[13], world[14]];
       if (effRole.role === 'wheel' && effRole.wheel >= 0) wheelCenters[effRole.wheel] = pivot;
@@ -260,10 +336,10 @@ export function parseGlb(id: string, buf: ArrayBuffer): CarModel {
         const nrm = nrmAcc ? (nrmAcc.data as Float32Array) : new Float32Array(pos.length);
         const count = posAcc.count;
         // Cabin parts (interior / steering wheel) keep their own buckets so the cockpit view can shade them separately.
-        const signature = `${effRole.role}:${effRole.wheel}:${effRole.role === 'steering' || cabin ? nodeName : ''}:${cabin ? 'cabin' : 'body'}:${material.name}:${material.kind}:${material.color.map(c => c.toFixed(2)).join(',')}`;
+        const signature = `${effRole.role}:${effRole.wheel}:${effRole.wiper}:${effRole.role === 'steering' || effRole.role === 'wiper' || cabin ? nodeName : ''}:${cabin ? 'cabin' : 'body'}:${material.name}:${material.kind}:${material.color.map(c => c.toFixed(2)).join(',')}`;
         let bucket = buckets.get(signature);
         if (!bucket) {
-          bucket = { meta: material, role: effRole.role, wheel: effRole.wheel, pivot: effRole.role === 'static' ? [0, 0, 0] : pivot, name: nodeName || material.name, cabin, pos: [], nrm: [], idx: [] };
+          bucket = { meta: material, role: effRole.role, wheel: effRole.wheel, wiper: effRole.wiper, pivot: effRole.role === 'static' ? [0, 0, 0] : pivot, name: nodeName || material.name, cabin, pos: [], nrm: [], idx: [] };
           buckets.set(signature, bucket);
         } else if (effRole.role !== 'static') {
           bucket.pivot = pivot;
@@ -322,11 +398,14 @@ export function parseGlb(id: string, buf: ArrayBuffer): CarModel {
     void vertices;
     parts.push({
       name: b.name, material: b.meta, vertices: vv, indices: new Uint32Array(b.idx),
-      role: b.role, wheelIndex: b.wheel, pivot: b.pivot, cabin: b.cabin,
+      role: b.role, wheelIndex: b.wheel, wiperIndex: b.wiper, pivot: b.pivot, cabin: b.cabin,
     });
   }
   if (!parts.length) throw new Error('GLB has no geometry');
-  return { id, parts, bounds: { min: boundsMin, max: boundsMax }, fallback: false, wheelCenters, steerAxis: computeSteerAxis(parts) };
+  return {
+    id, parts, bounds: { min: boundsMin, max: boundsMax }, fallback: false, wheelCenters,
+    steerAxis: computeSteerAxis(parts), wiperGeom: computeWiperGeom(parts),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -338,7 +417,7 @@ export function makeFallbackCar(id: string): CarModel {
   const mkMat = (kind: CarMatKind, color: [number, number, number], rough: number, metal: number, name: string = String(kind)): CarMaterial => ({
     name, kind, color, metallic: metal, roughness: rough, emissive: [0, 0, 0], alpha: 1, doubleSided: kind === 'glass',
   });
-  const addBox = (center: V3, size: V3, material: CarMaterial, role: CarPart['role'] = 'static', wheelIndex = -1, pivot: V3 = [0, 0, 0]) => {
+  const addBox = (center: V3, size: V3, material: CarMaterial, role: CarPart['role'] = 'static', wheelIndex = -1, pivot: V3 = [0, 0, 0], wiperIndex = -1) => {
     const [cx, cy, cz] = center; const [w, h, d] = [size[0] / 2, size[1] / 2, size[2] / 2];
     const faces: [V3, V3, V3, V3, V3][] = [
       [[-w, -h, d], [w, -h, d], [w, h, d], [-w, h, d], [0, 0, 1]],
@@ -359,7 +438,7 @@ export function makeFallbackCar(id: string): CarModel {
     }
     const vv = new Float32Array((pos.length / 3) * 6);
     for (let i = 0, j = 0; i < pos.length; i += 3, j += 6) { vv[j] = pos[i]; vv[j + 1] = pos[i + 1]; vv[j + 2] = pos[i + 2]; vv[j + 3] = nrm[i]; vv[j + 4] = nrm[i + 1]; vv[j + 5] = nrm[i + 2]; }
-    parts.push({ name: material.name, material, vertices: vv, indices: new Uint32Array(idx), role, wheelIndex, pivot, cabin: role === 'steering' });
+    parts.push({ name: material.name, material, vertices: vv, indices: new Uint32Array(idx), role, wheelIndex, wiperIndex, pivot, cabin: role === 'steering' });
   };
   const paint = mkMat('paint', [0.05, 0.17, 0.5], 0.26, 0.35, 'paint_primary');
   const trim = mkMat('trim', [0.04, 0.04, 0.045], 0.7, 0, 'trim');
@@ -387,5 +466,5 @@ export function makeFallbackCar(id: string): CarModel {
     const p = parts[i];
     if (p.role === 'wheel') { p.pivot = pivot(p.wheelIndex); }
   }
-  return { id, parts, bounds: { min: [-0.9, 0, -2.05], max: [0.9, 1.35, 2.05] }, fallback: true, wheelCenters, steerAxis: [0, 0, 1] };
+  return { id, parts, bounds: { min: [-0.9, 0, -2.05], max: [0.9, 1.35, 2.05] }, fallback: true, wheelCenters, steerAxis: [0, 0, 1], wiperGeom: null };
 }

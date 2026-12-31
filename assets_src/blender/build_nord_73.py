@@ -313,18 +313,13 @@ for side in (1, -1):
 side_disc(trim_p, hull, 1, -1.615, 0.800, 0.044, chrome, proud=0.004, thick=0.004, segs=24)
 side_disc(trim_p, hull, 1, -1.615, 0.800, 0.018, trim, proud=0.008, thick=0.003, segs=16)
 
-# wipers (parked across the lower windscreen)
-for pts in (
-    [(0.448, 0.35), (0.438, 1.15), (0.427, 1.95), (0.415, 2.75)],
-    [(0.448, 13.65), (0.438, 12.85), (0.427, 12.05)],
-):
-    cs, ns = [], []
-    sm = catmull([(f, k, 0.0) for (f, k) in pts], sub=4)
-    for p in sm:
-        i = can.station_f(p[0])
-        cs.append(can.p(i, p[1]) + can.n(i, p[1]) * 0.004)
-        ns.append(can.n(i, p[1]))
-    sweep_ribbon(trim_p, cs, ns, 0.014, 0.008, 0.006, trim)
+# wipers (separate pivoted nodes so the runtime can sweep them)
+wiper_0 = Part("wiper_0", [trim])
+wiper_0_pivot = build_cockpit_wiper(
+    wiper_0, can, [(0.448, 0.35), (0.438, 1.15), (0.427, 1.95), (0.415, 2.75)], 0.014, 0.008, 0.006, trim)
+wiper_1 = Part("wiper_1", [trim])
+wiper_1_pivot = build_cockpit_wiper(
+    wiper_1, can, [(0.448, 13.65), (0.438, 12.85), (0.427, 12.05)], 0.014, 0.008, 0.006, trim)
 
 # exhaust: single chrome pipe rear-left (x > 0), hollow tip (rear-most f = -2.100)
 rev = revolve_f(trim_p, [(0.10, 0.036), (-0.055, 0.036), (-0.055, 0.029), (0.015, 0.029),
@@ -538,6 +533,8 @@ objs['lamp_front'] = lamp_front_p.finalize(smooth_angle=36.0)
 objs['lamp_rear'] = lamp_rear_p.finalize(smooth_angle=36.0)
 objs['plate_front'] = plate_front.finalize(smooth_angle=30.0)
 objs['plate_rear'] = plate_rear.finalize(smooth_angle=30.0)
+objs['wiper_0'] = wiper_0.finalize(smooth_angle=36.0, location=wiper_0_pivot)
+objs['wiper_1'] = wiper_1.finalize(smooth_angle=36.0, location=wiper_1_pivot)
 
 # ----------------------------------------------------------------------------
 # wheels: minilite-style 8-spoke
@@ -560,7 +557,7 @@ for wname, (wx, wf, wz) in wheel_locs.items():
     objs[wname] = wp.finalize(smooth_angle=38.0, location=(wx, wf, wz))
 
 ORDER = ['body', 'glass', 'trim', 'interior', 'steering_wheel', 'lamp_front', 'lamp_rear',
-         'plate_front', 'plate_rear', 'wheel_FL', 'wheel_FR', 'wheel_RL', 'wheel_RR']
+         'plate_front', 'plate_rear', 'wiper_0', 'wiper_1', 'wheel_FL', 'wheel_FR', 'wheel_RL', 'wheel_RR']
 total, per = scene_stats()
 print("TRIS total:", total)
 for k in ORDER:
