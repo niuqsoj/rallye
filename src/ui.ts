@@ -38,6 +38,8 @@ export class GameUI {
   private cdLights: HTMLElement[] = [];
   private lastCdLights = -1;
   private photoUi: HTMLElement | null = null;
+  private recapRefs: { clock: HTMLElement; fill: HTMLElement; clip: HTMLElement; count: HTMLElement } | null = null;
+  private lastRecapText: Record<string, string> = {};
 
   constructor(game: Game) {
     this.game = game;
@@ -104,6 +106,8 @@ export class GameUI {
       </div>
       <div id="pause" class="overlay hidden"></div>
       <div id="photo-ui" class="photo-ui hidden" tabindex="-1"></div>
+      <div id="recap" class="recap-layer hidden" role="region" aria-label=""></div>
+      <div id="ghost-modal" class="modal hidden"></div>
       <div id="settings-modal" class="modal hidden"></div>
       <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
       <div id="screen-error" class="screen error-screen hidden"></div>
@@ -167,7 +171,10 @@ export class GameUI {
     const prevFocusSel = activeEl && this.root.contains(activeEl) ? this.focusSelector(activeEl) : '';
     const title = $('#screen-title'), garage = $('#screen-garage'), loading = $('#screen-loading');
     const results = $('#screen-results'), error = $('#screen-error'), pause = $('#pause'), photo = $('#photo-ui');
+    const recapEl = $('#recap'), ghostModal = $('#ghost-modal');
     const hud = $('#hud');
+    const recapInfo = g.getRecapInfo();
+    const recapActive = !!recapInfo && g.screen === 'results';
     for (const el of [title, garage, loading, results, error]) el.classList.add('hidden');
     const inRace = g.screen === 'race';
     hud.classList.toggle('hidden', !(inRace && !g.photo.active));
@@ -176,26 +183,35 @@ export class GameUI {
     else if (!g.paused) pause.innerHTML = '';
     photo.classList.toggle('hidden', !g.photo.active);
     if (g.photo.active) this.renderPhotoUI();
+    recapEl.classList.toggle('hidden', !recapActive);
+    if (recapActive) this.renderRecapStructure();
+    else { recapEl.innerHTML = ''; this.recapRefs = null; }
     if (g.screen === 'title') { title.classList.remove('hidden'); this.renderTitle(); }
     else if (g.screen === 'garage') { garage.classList.remove('hidden'); this.renderGarage(); }
     else if (g.screen === 'loading') { loading.classList.remove('hidden'); this.renderLoading(); }
-    else if (g.screen === 'results' && g.results) { results.classList.remove('hidden'); this.renderResults(g.results); }
+    else if (g.screen === 'results' && g.results && !recapActive) { results.classList.remove('hidden'); this.renderResults(g.results); }
     else if (g.screen === 'error') { error.classList.remove('hidden'); this.renderError(g.errorMessage); }
+    this.renderGhostDialog();
     this.renderSettings();
     if (inRace && !g.photo.active) this.renderHudStructure();
 
-    // Keep background content out of the tab order while the settings modal is open.
+    // Keep background content out of the tab order while a modal or the recap is active.
+    const modalId = g.settingsOpen ? 'settings-modal' : (g.ghostDialog ? 'ghost-modal' : '');
     for (const el of Array.from(this.root.children) as HTMLElement[]) {
-      if (el.id === 'toast' || el.id === 'settings-modal') continue;
-      const blocked = g.settingsOpen;
+      if (el.id === 'toast') continue;
+      let blocked = false;
+      if (recapActive) blocked = el.id !== 'recap';
+      else if (modalId) blocked = el.id !== modalId;
       if ((el as any).inert !== blocked) (el as any).inert = blocked;
     }
 
     // Preserve focus across re-renders and move it sensibly when overlays open.
     let target = this.visibleMatch(prevFocusSel);
-    const focusKey = `${g.screen}|${g.paused && !g.settingsOpen && !g.photo.active ? 'pause' : ''}|${g.settingsOpen ? 'settings' : ''}|${g.photo.active ? 'photo' : ''}`;
+    const focusKey = `${g.screen}|${g.paused && !g.settingsOpen && !g.photo.active ? 'pause' : ''}|${recapActive ? 'recap' : ''}|${g.ghostDialog ? 'ghost-' + g.ghostDialog.mode : ''}|${g.settingsOpen ? 'settings' : ''}|${g.photo.active ? 'photo' : ''}`;
     if (!target && focusKey !== this.lastFocusKey) {
-      if (g.settingsOpen) target = this.visibleMatch('.settings-card .close');
+      if (recapActive) target = this.visibleMatch('.recap-skip');
+      else if (g.ghostDialog) target = this.visibleMatch('#ghost-code-input') ?? this.visibleMatch('.ghost-card .close');
+      else if (g.settingsOpen) target = this.visibleMatch('.settings-card .close');
       else if (g.photo.active) target = this.visibleMatch('#photo-ui');
       else if (g.screen === 'race' && g.paused) target = this.visibleMatch('#pause [data-action="resume"]');
       else if (g.screen === 'results') target = this.visibleMatch('.results-actions .btn.primary') ?? this.visibleMatch('.results-actions .btn');
@@ -339,6 +355,21 @@ export class GameUI {
     const diffButtons = (['club', 'national', 'elite'] as DifficultyId[]).map(d => `<button class="seg ${d === diff ? 'active' : ''}" data-setting="difficulty" data-value="${d}" aria-pressed="${d === diff}">${esc(t('diff.' + d))}</button>`).join('');
     const goLabel = t(g.mode === 'championship' ? 'garage.go.championship' : 'garage.go.timeattack');
 
+    const ghost = g.ghostChoices(sel.stage, sel.car);
+    const ghostPick = g.ghostPick(sel.stage, sel.car);
+    const ghostSelected = ghost.runs.find(r => r.id === ghostPick) ?? null;
+    const fmtGhostDate = (ms: number) => {
+      try { return new Date(ms).toLocaleDateString(getLang() === 'fr' ? 'fr-FR' : 'en-GB', { day: '2-digit', month: 'short' }); }
+      catch { return ''; }
+    };
+    const ghostOptions = [
+      `<option value="best" ${ghostPick === 'best' ? 'selected' : ''}>${esc(t('ghost.optBest', { time: bestTxt }))}</option>`,
+      ...ghost.runs.map(r => `<option value="${esc(r.id)}" ${ghostPick === r.id ? 'selected' : ''}>${esc(r.source === 'archive'
+        ? t('ghost.optArchive', { time: formatTime(r.time), date: fmtGhostDate(r.date) })
+        : t('ghost.optImport', { car: t(CARS[r.car].nameKey), time: formatTime(r.time) }))}</option>`),
+    ].join('');
+    const ghostHasAny = ghost.hasBest || ghost.runs.length > 0;
+
     el.innerHTML = `
       <div class="screen-veil garage-veil"></div>
       ${this.topbarHTML({ mode: modeTitle, showBack: true })}
@@ -389,9 +420,21 @@ export class GameUI {
                 <div><small>${esc(t('garage.bronze'))}</small><b class="bronze">${bronze}</b></div>
               </div>
             </div>
-            <div class="ghost-row">
-              <div><b>${esc(t('garage.ghost'))}</b><small>${esc(t('garage.ghostNote'))}</small></div>
-              <button class="switch ${g.settings.ghost ? 'on' : ''}" data-action="toggle-ghost" role="switch" aria-checked="${g.settings.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button>
+            <div class="ghost-panel">
+              <div class="ghost-row">
+                <div><b>${esc(t('garage.ghost'))}</b><small>${esc(t('garage.ghostNote'))}</small></div>
+                <button class="switch ${g.settings.ghost ? 'on' : ''}" data-action="toggle-ghost" role="switch" aria-checked="${g.settings.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button>
+              </div>
+              <div class="ghost-tools">
+                <label class="sr-only" for="ghost-pick">${esc(t('garage.ghostPickAria'))}</label>
+                <select id="ghost-pick" class="ghost-pick" data-setting="ghostSelection" aria-label="${esc(t('garage.ghostPickAria'))}">${ghostOptions}</select>
+                <div class="ghost-buttons">
+                  <button type="button" class="btn small-btn" data-action="ghost-export" ${ghostHasAny ? '' : 'disabled'}>${esc(t('garage.ghostExport'))}</button>
+                  <button type="button" class="btn small-btn" data-action="ghost-import">${esc(t('garage.ghostImport'))}</button>
+                  ${ghostSelected ? `<button type="button" class="btn small-btn danger" data-action="ghost-delete" data-id="${esc(ghostSelected.id)}" aria-label="${esc(t('garage.ghostDeleteAria'))}">${esc(t('garage.ghostDelete'))}</button>` : ''}
+                </div>
+                ${ghost.runs.length ? '' : `<small class="field-note">${esc(t('garage.ghostEmpty'))}</small>`}
+              </div>
             </div>
           `}
           <div class="best-row"><span>${esc(t('garage.stageBest'))}</span><b>${bestTxt}</b></div>
@@ -864,10 +907,93 @@ export class GameUI {
           </div>
           ${body}
           <div class="results-actions">
+            ${g.lastReplay ? `<button class="btn" data-action="watch-recap">${ICONS.camera}<span>${esc(t('results.watchRecap'))}</span></button>` : ''}
+            ${r.ghostSaved ? `<button class="btn" data-action="share-ghost">${esc(t('results.shareGhost'))}</button>` : ''}
             ${r.buttons.map(b => `<button class="btn ${b.primary ? 'primary' : ''}" data-action="results-action" data-act="${b.action}">${esc(t(b.labelKey))}${b.primary ? ICONS.arrow : ''}</button>`).join('')}
           </div>
         </div>
       </main>`;
+  }
+
+  // ------------------------------------------------------------------ ghost code dialog / recap
+  private renderGhostDialog() {
+    const g = this.game;
+    const modal = $('#ghost-modal');
+    const d = g.ghostDialog;
+    if (!d) { modal.classList.add('hidden'); modal.innerHTML = ''; return; }
+    modal.classList.remove('hidden');
+    const isExport = d.mode === 'export';
+    const msg = d.msgKey ? t(d.msgKey, d.msgVars) : '';
+    modal.innerHTML = `
+      <div class="ghost-card panel" role="dialog" aria-modal="true" aria-labelledby="ghost-title">
+        <header class="settings-head">
+          <div><div class="panel-kicker">RALLYE</div><h2 id="ghost-title">${esc(t(isExport ? 'ghost.titleExport' : 'ghost.titleImport'))}</h2></div>
+          <button type="button" class="icon-btn close" data-action="ghost-close" aria-label="${esc(t('common.close'))}">✕</button>
+        </header>
+        <div class="ghost-body">
+          <p class="ghost-hint">${esc(t(isExport ? 'ghost.exportHint' : 'ghost.importHint'))}</p>
+          <textarea id="ghost-code-input" class="ghost-code" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="${esc(t('ghost.codeAria'))}" ${isExport ? 'readonly' : `placeholder="${esc(t('ghost.importPlaceholder'))}"`}>${esc(d.code)}</textarea>
+          ${msg ? `<p class="ghost-msg ${d.error ? 'bad' : 'good'}" role="${d.error ? 'alert' : 'status'}">${esc(msg)}</p>` : ''}
+        </div>
+        <footer class="ghost-foot">
+          ${isExport
+            ? `<button type="button" class="btn primary" data-action="ghost-copy">${esc(t('ghost.copy'))}</button>`
+            : `<button type="button" class="btn primary" data-action="ghost-import-submit" ${d.busy ? 'disabled' : ''}>${esc(t('ghost.importAction'))}</button>`}
+          <button type="button" class="btn" data-action="ghost-close">${esc(t('common.close'))}</button>
+        </footer>
+      </div>`;
+  }
+
+  private renderRecapStructure() {
+    const g = this.game;
+    const info = g.getRecapInfo();
+    const el = $('#recap');
+    if (!info) { el.innerHTML = ''; this.recapRefs = null; return; }
+    const stage = STAGES[info.stage];
+    const car = CARS[info.car];
+    el.setAttribute('aria-label', t('recap.aria'));
+    el.innerHTML = `
+      <div class="recap-bar recap-bar-top" aria-hidden="true"></div>
+      <div class="recap-bar recap-bar-bottom" aria-hidden="true"></div>
+      <div class="recap-shade recap-shade-top" aria-hidden="true"></div>
+      <div class="recap-shade recap-shade-bottom" aria-hidden="true"></div>
+      <div class="recap-top">
+        <div class="recap-bug"><span class="recap-dot"></span>RALLYE TV<i>·</i>${esc(t('recap.title'))}</div>
+        <div class="recap-event">${esc(t(stage.nameKey))} · ${esc(t(car.nameKey))}</div>
+      </div>
+      <div class="recap-clockbox"><small>${esc(t('recap.clock'))}</small><b id="recap-clock">${formatTime(info.replayTime)}</b></div>
+      <div class="recap-bottom">
+        <div class="recap-caption">
+          <small>${esc(t('recap.kicker'))} · ${esc(t(car.nameKey))}</small>
+          <b>${esc(t(stage.nameKey))}</b>
+          <span id="recap-clip">${esc(t('recap.clip.' + info.clipKind))}</span>
+        </div>
+        <div class="recap-progress" aria-hidden="true">
+          <div class="recap-track"><i id="recap-fill"></i></div>
+          <div class="recap-count" id="recap-count"></div>
+        </div>
+        <button type="button" class="btn recap-skip" data-action="skip-recap">${esc(t('recap.skip'))}<kbd>${esc(t('recap.skipHint'))}</kbd></button>
+      </div>`;
+    this.recapRefs = {
+      clock: $('#recap-clock', el), fill: $('#recap-fill', el),
+      clip: $('#recap-clip', el), count: $('#recap-count', el),
+    };
+    this.lastRecapText = {};
+    this.updateRecapUI();
+  }
+
+  updateRecapUI() {
+    const info = this.game.getRecapInfo();
+    const refs = this.recapRefs;
+    if (!info || !refs) return;
+    const clock = formatTime(info.replayTime);
+    const clip = t('recap.clip.' + info.clipKind);
+    const count = `${info.clipIndex + 1}/${info.clipCount}`;
+    if (this.lastRecapText.clock !== clock) { refs.clock.textContent = clock; this.lastRecapText.clock = clock; }
+    if (this.lastRecapText.clip !== clip) { refs.clip.textContent = clip; this.lastRecapText.clip = clip; }
+    if (this.lastRecapText.count !== count) { refs.count.textContent = count; this.lastRecapText.count = count; }
+    const pct = `${Math.round(info.progress * 1000) / 10}%`;
+    if (this.lastRecapText.fill !== pct) { refs.fill.style.width = pct; this.lastRecapText.fill = pct; }
   }
 
   // ------------------------------------------------------------------ settings
@@ -908,6 +1034,8 @@ export class GameUI {
             <div class="set-row" role="group" aria-labelledby="set-transmission-label"><span class="set-label" id="set-transmission-label">${esc(t('settings.transmission'))}</span>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
             <div class="set-row" role="group" aria-labelledby="set-camera-label"><span class="set-label" id="set-camera-label">${esc(t('settings.camera'))}</span>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
             <div class="set-row"><span class="set-label">${esc(t('garage.ghost'))}</span><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button></div>
+            <div class="set-row"><span class="set-label">${esc(t('settings.stageRecap'))}</span><button id="set-stageRecap" class="switch ${s.stageRecap ? 'on' : ''}" data-setting="stageRecap" data-value="${s.stageRecap ? 'off' : 'on'}" role="switch" aria-checked="${s.stageRecap}" aria-label="${esc(t('settings.stageRecap'))}"><i></i></button></div>
+            <small class="set-note">${esc(t('settings.stageRecapNote'))}</small>
             <div class="set-row"><span class="set-label">${esc(t('settings.windshieldFx'))}</span><button id="set-windshieldFx" class="switch ${s.windshieldFx ? 'on' : ''}" data-setting="windshieldFx" data-value="${s.windshieldFx ? 'off' : 'on'}" role="switch" aria-checked="${s.windshieldFx}" aria-label="${esc(t('settings.windshieldFx'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.windshieldFxNote'))}</small>
             <div class="set-row"><span class="set-label">${esc(t('settings.gamepadRumble'))}</span><button id="set-gamepadRumble" class="switch ${s.gamepadRumble ? 'on' : ''}" data-setting="gamepadRumble" data-value="${s.gamepadRumble ? 'off' : 'on'}" role="switch" aria-checked="${s.gamepadRumble}" aria-label="${esc(t('settings.gamepadRumble'))}"><i></i></button></div>
@@ -984,6 +1112,19 @@ export class GameUI {
       case 'select-livery': g.selectLivery(Number(target.dataset.i)); break;
       case 'select-stage': if (g.mode === 'timeattack') g.selectStage(target.dataset.id as StageId); break;
       case 'toggle-ghost': g.changeSetting('ghost', g.settings.ghost ? 'off' : 'on'); break;
+      case 'ghost-export': void g.openGhostExport('selected'); break;
+      case 'ghost-import': g.openGhostImport(); break;
+      case 'ghost-close': g.ghostDialog = null; g.ui.render(); break;
+      case 'ghost-copy': void g.copyGhostCode(); break;
+      case 'ghost-import-submit': {
+        const ta = $('#ghost-code-input') as HTMLTextAreaElement | null;
+        void g.submitGhostImport(ta?.value ?? '');
+        break;
+      }
+      case 'ghost-delete': void g.deleteGhostRun(target.dataset.id || ''); break;
+      case 'watch-recap': g.watchRecap(); break;
+      case 'skip-recap': g.skipRecap(); break;
+      case 'share-ghost': void g.openResultsGhostExport(); break;
       case 'start-selected': g.startSelected(); break;
       case 'go-title': g.goTitle(); break;
       case 'resume': g.setPaused(false); break;

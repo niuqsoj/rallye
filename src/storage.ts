@@ -16,6 +16,10 @@ export interface Settings {
   gamepadRumble: boolean;
   /** Cockpit windscreen dust, spray and collision cracks. */
   windshieldFx: boolean;
+  /** Automatic 15–20 s TV-style recap after finishing a run. */
+  stageRecap: boolean;
+  /** Per stage|car rival choice: 'best' (default) or a saved ghost run id. */
+  ghostSelection: Record<string, string>;
   /** Per-circuit time of day chosen in the race menu (persisted). */
   timeOfDay: Record<StageId, TimeOfDay>;
   volumeMaster: number;
@@ -26,6 +30,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   lang: 'auto', quality: 'high', dynamicRes: true, fov: 62, shake: 1.0,
   transmission: 'auto', camera: 'chase', ghost: true, gamepadRumble: true, windshieldFx: true,
+  stageRecap: true, ghostSelection: {},
   timeOfDay: { alpine: 'day', forest: 'day', snow: 'day' },
   volumeMaster: 0.8, volumeSfx: 0.85, volumeMusic: 0.42,
 };
@@ -51,11 +56,18 @@ export function loadSettings(): { settings: Settings; existed: boolean } {
         if (v === 'day' || v === 'night') timeOfDay[id] = v;
       }
     }
+    const ghostSelection: Record<string, string> = {};
+    if (parsed.ghostSelection && typeof parsed.ghostSelection === 'object') {
+      for (const [k, v] of Object.entries(parsed.ghostSelection)) {
+        if (typeof v === 'string' && v.length > 0 && v.length <= 160) ghostSelection[k] = v;
+      }
+    }
     return {
       settings: {
-        ...DEFAULT_SETTINGS, ...parsed, timeOfDay,
+        ...DEFAULT_SETTINGS, ...parsed, timeOfDay, ghostSelection,
         gamepadRumble: parsed.gamepadRumble !== false,
         windshieldFx: parsed.windshieldFx !== false,
+        stageRecap: parsed.stageRecap !== false,
       },
       existed: true,
     };
@@ -127,19 +139,34 @@ export interface GhostRecord {
   livery: number;
   stage: StageId;
   time: number;
-  samples: Float32Array; // 9 floats per sample @20Hz: x y z qx qy qz qw steer wheelSpin
+  samples: Float32Array; // 9 floats per sample @20Hz: x y z qx qy qz qw steer speed(m/s)
   splitTimes: number[];
+  /** Optional save date (ms); legacy best-slot records may omit it. */
+  date?: number;
 }
 
+export type GhostRunSource = 'archive' | 'import';
+export interface GhostRun extends GhostRecord {
+  id: string;
+  date: number;
+  source: GhostRunSource;
+}
+
+export const MAX_ARCHIVED_GHOSTS = 8;
+export const MAX_IMPORTED_GHOSTS = 30;
+
 const DB_NAME = 'rallye-ghosts';
+const DB_VERSION = 2;
 const STORE = 'ghosts';
+const RUNS = 'runs';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      if (!db.objectStoreNames.contains(RUNS)) db.createObjectStore(RUNS, { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -168,6 +195,128 @@ export async function putGhost(key: string, rec: GhostRecord): Promise<void> {
       tx.onerror = () => resolve();
     });
   } catch { /* ignore */ }
+}
+
+function makeRunId(prefix: GhostRunSource): string {
+  try {
+    const uuid = (globalThis as any).crypto?.randomUUID?.();
+    if (uuid) return `${prefix}-${uuid}`;
+  } catch { /* fall through */ }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function putRun(run: GhostRun): Promise<boolean> {
+  try {
+    const db = await openDb();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(RUNS, 'readwrite');
+      tx.objectStore(RUNS).put(run);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch { return false; }
+}
+
+async function deleteRun(id: string): Promise<boolean> {
+  try {
+    const db = await openDb();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(RUNS, 'readwrite');
+      tx.objectStore(RUNS).delete(id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch { return false; }
+}
+
+/** All saved archive/imported ghosts, newest first. */
+export async function listGhostRuns(): Promise<GhostRun[]> {
+  try {
+    const db = await openDb();
+    const all = await new Promise<GhostRun[]>((resolve) => {
+      const tx = db.transaction(RUNS, 'readonly');
+      const req = tx.objectStore(RUNS).getAll();
+      req.onsuccess = () => resolve((req.result as GhostRun[]) ?? []);
+      req.onerror = () => resolve([]);
+    });
+    return all.filter(r => r && typeof r.id === 'string' && r.samples && typeof r.time === 'number')
+      .sort((a, b) => b.date - a.date);
+  } catch { return []; }
+}
+
+async function trimRuns(source: GhostRunSource, stage: StageId, car: CarId, keep: number) {
+  const all = await listGhostRuns();
+  const matching = all.filter(r => r.source === source && r.stage === stage && (source === 'archive' ? r.car === car : true));
+  for (const old of matching.slice(keep)) await deleteRun(old.id);
+}
+
+/**
+ * Save a new best ghost. The previous best for this stage|car is archived as a
+ * local rival first; older archives beyond the cap are pruned. Never rejects.
+ */
+export async function saveBestGhost(key: string, rec: GhostRecord): Promise<{ archived: GhostRun | null }> {
+  const stage = rec.stage, car = rec.car;
+  let archived: GhostRun | null = null;
+  const prev = await getGhost(key);
+  if (prev && prev.samples && prev.samples.length >= 18 && (prev.stage ?? stage) === stage) {
+    archived = {
+      ...prev,
+      stage: prev.stage ?? stage,
+      car: prev.car ?? car,
+      splitTimes: Array.isArray(prev.splitTimes) ? prev.splitTimes : [],
+      samples: prev.samples instanceof Float32Array ? prev.samples : new Float32Array(prev.samples),
+      id: makeRunId('archive'),
+      date: prev.date ?? Date.now(),
+      source: 'archive',
+    };
+    if (!(await putRun(archived))) archived = null;
+    else await trimRuns('archive', stage, car, MAX_ARCHIVED_GHOSTS);
+  }
+  await putGhost(key, { ...rec, date: rec.date ?? Date.now() });
+  return { archived };
+}
+
+/** Store an imported rival ghost. Returns the saved run or null when storage failed. */
+export async function addImportedGhost(rec: GhostRecord, labelDate = Date.now()): Promise<GhostRun | null> {
+  // Reject importing the exact same trace twice (idempotent paste of a shared code).
+  const existing = await listGhostRuns();
+  const sameSamples = (a: Float32Array, b: Float32Array) => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  const dup = existing.find(r => r.source === 'import' && r.stage === rec.stage && r.car === rec.car
+    && r.livery === rec.livery && r.time === rec.time && sameSamples(r.samples, rec.samples));
+  if (dup) return dup;
+  const run: GhostRun = {
+    ...rec,
+    samples: rec.samples instanceof Float32Array ? rec.samples : new Float32Array(rec.samples),
+    splitTimes: [...(rec.splitTimes ?? [])],
+    id: makeRunId('import'),
+    date: labelDate,
+    source: 'import',
+  };
+  if (!(await putRun(run))) return null;
+  await trimRuns('import', rec.stage, rec.car, MAX_IMPORTED_GHOSTS);
+  return run;
+}
+
+export async function removeGhostRun(id: string): Promise<boolean> {
+  return deleteRun(id);
+}
+
+/** A saved run is selectable for the player's stage/car: archives match both, imports match the stage. */
+export function ghostRunFits(run: Pick<GhostRun, 'stage' | 'car' | 'source'>, stage: StageId, car: CarId): boolean {
+  if (run.stage !== stage) return false;
+  return run.source === 'import' ? true : run.car === car;
+}
+
+/** Resolve the persisted pick for a stage|car against the library; unknown picks fall back to Best. */
+export function resolveGhostPick(runs: GhostRun[], stage: StageId, car: CarId, pick: string | undefined): GhostRun | null {
+  if (!pick || pick === 'best') return null;
+  const run = runs.find(r => r.id === pick);
+  return run && ghostRunFits(run, stage, car) ? run : null;
 }
 
 export type { LiveryDef };

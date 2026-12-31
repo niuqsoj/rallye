@@ -10,7 +10,12 @@ import { quatRotate, quatMul, quatNorm, quatSlerp, quatFromMat, m4basis, v3norm,
 import type { CarModel } from './gpu/gltf';
 import { Renderer, type RenderCar, type RenderFrame, type RenderLight } from './render/renderer';
 import { DrivingCamera, buildCamera, type CameraState, type CameraMode } from './render/camera';
+import { buildReplayCamera } from './render/replayCamera';
 import { ParticleSystem } from './render/particles';
+import {
+  ReplayRecorder, planRecap, recapAt, sampleReplay, REPLAY_SAMPLE_DT, REPLAY_SAMPLE_HZ,
+  type StageReplay, type RecapPlan, type RecapPlayback, type ReplaySample,
+} from './replay';
 import { InputManager } from './input';
 import { SoundEngine, type AudioState } from './audio';
 import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets } from './rumble';
@@ -25,8 +30,11 @@ import {
 import { t, setLang } from './i18n';
 import {
   loadSettings, saveSettings, loadRecords, saveRecords, recKey, loadChampionship, saveChampionship,
-  loadChampBest, saveChampBest, getGhost, putGhost, resolveLang, type Settings, type Records, type ChampionshipProgress, type ChampBest, type GhostRecord, type LangSetting, type CameraSetting,
+  loadChampBest, saveChampBest, getGhost, putGhost, resolveLang, saveBestGhost, listGhostRuns, addImportedGhost,
+  removeGhostRun, resolveGhostPick, ghostRunFits,
+  type Settings, type Records, type ChampionshipProgress, type ChampBest, type GhostRecord, type GhostRun, type LangSetting, type CameraSetting,
 } from './storage';
+import { encodeGhostCode, decodeGhostCode, GhostCodeError, type GhostCodeErrorCode } from './ghostCode';
 
 const FIXED_DT = 1 / 120;
 const COUNTDOWN = 3.9;
@@ -34,6 +42,20 @@ const MAX_PARTICLES = 1400;
 
 export interface PhotoState {
   active: boolean; hideUI: boolean; pos: V3; yaw: number; pitch: number; fovDeg: number; savedT: number; dragging: boolean; frozenTime: number;
+}
+
+export interface RecapState {
+  plan: RecapPlan;
+  elapsed: number;
+}
+
+export interface GhostDialogState {
+  mode: 'export' | 'import';
+  code: string;
+  msgKey: string;
+  msgVars?: Record<string, string | number>;
+  error: boolean;
+  busy: boolean;
 }
 
 export interface RaceState {
@@ -114,6 +136,18 @@ export class Game {
   race: RaceState = this.freshRace();
   results: ResultsData | null = null;
   ghost: GhostRecord | null = null;
+  /** Archive + imported rival ghosts (newest first); best slots stay in the legacy store. */
+  ghostRuns: GhostRun[] = [];
+  ghostDialog: GhostDialogState | null = null;
+  lastReplay: StageReplay | null = null;
+  recap: RecapState | null = null;
+  private replayRec: ReplayRecorder | null = null;
+  private replayStep = 0;
+  private replaySpins: [number, number, number, number] = [0, 0, 0, 0];
+  private replayFinishMarked = false;
+  private pendingReplayReset = false;
+  /** Pending best-ghost archive + save; UI reads await this so a just-saved best is exportable immediately. */
+  private bestGhostSave: Promise<void> | null = null;
   private finishLamp: { x: number; y: number; z: number; rx: number; rz: number } | null = null;
   private menuPose: MenuPose | null = null;
   private menuT = 0;
@@ -202,6 +236,7 @@ export class Game {
     this.screen = 'loading'; this.ui.render();
     await nextPaint();
     await this.loadWorldForStage(this.selection.stage);
+    await this.refreshGhostLibrary();
     this.menuPose = null;
     this.refreshMenuPose();
     this.currentWorldId = this.selection.stage;
@@ -284,6 +319,8 @@ export class Game {
   async goTitle() {
     if (this.screen === 'title') return;
     this.paused = false; this.photo.active = false; this.settingsOpen = false;
+    this.recap = null; this.ghostDialog = null; this.lastReplay = null; this.replayRec = null;
+    if (this.bestGhostSave) { await this.bestGhostSave; this.bestGhostSave = null; }
     this.input.setCapturing(false); this.autoDrive = false; this.testInput = null;
     if (this.currentWorldId !== this.selection.stage || !this.world) {
       this.loadingStage = this.selection.stage; this.loadingMenu = true; this.screen = 'loading'; this.ui.render(); await nextPaint();
@@ -295,6 +332,8 @@ export class Game {
 
   async openGarage(mode: ModeId) {
     this.mode = mode;
+    this.recap = null; this.ghostDialog = null; this.lastReplay = null; this.replayRec = null;
+    if (this.bestGhostSave) { await this.bestGhostSave; this.bestGhostSave = null; }
     if (mode === 'championship') {
       const resumeStage = this.championship ? STAGE_ORDER[this.championship.stageIndex] : null;
       const stageToShow = resumeStage ?? this.selection.stage;
@@ -362,6 +401,8 @@ export class Game {
   // ------------------------------------------------------------------ stage start
   async beginStage(stageId: StageId) {
     this.screen = 'loading'; this.loadingStage = stageId; this.loadingMenu = false; this.paused = false; this.settingsOpen = false; this.photo.active = false;
+    this.recap = null; this.ghostDialog = null; this.lastReplay = null; this.replayRec = null;
+    if (this.bestGhostSave) { await this.bestGhostSave; this.bestGhostSave = null; }
     this.errorMessage = '';
     this.input.setCapturing(false);
     this.ui.render();
@@ -396,10 +437,14 @@ export class Game {
     this.finishLamp = { x: c.x, y: c.y, z: c.z, rx: c.rx, rz: c.rz };
     track.centerAt(track.startS, c);
     this.finishLampStart = { x: c.x, y: c.y, z: c.z };
-    // ghost
+    // ghost: selected local rival/import, falling back to the best-run ghost for this car
     this.ghost = null; this.race.ghostRec = null;
     if (this.mode === 'timeattack' && this.settings.ghost) {
-      try { this.race.ghostRec = await getGhost(recKey(stageId, this.selection.car)); } catch { this.race.ghostRec = null; }
+      try {
+        const key = recKey(stageId, this.selection.car);
+        const picked = resolveGhostPick(this.ghostRuns, stageId, this.selection.car, this.settings.ghostSelection?.[key]);
+        this.race.ghostRec = picked ?? await getGhost(key);
+      } catch { this.race.ghostRec = null; }
     }
     this.input.scanGamepads();
     this.input.setCapturing(true);
@@ -539,6 +584,20 @@ export class Game {
         saveSettings(this.settings); this.ui.render();
         return;
       }
+      case 'stageRecap': {
+        this.settings.stageRecap = value === 'on' || value === true;
+        saveSettings(this.settings); this.ui.render();
+        return;
+      }
+      case 'ghostSelection': {
+        const key = recKey(this.selection.stage, this.selection.car);
+        const id = String(value ?? 'best');
+        const valid = id === 'best' || !!resolveGhostPick(this.ghostRuns, this.selection.stage, this.selection.car, id);
+        if (!this.settings.ghostSelection) this.settings.ghostSelection = {};
+        if (valid) this.settings.ghostSelection[key] = id; else delete this.settings.ghostSelection[key];
+        saveSettings(this.settings); this.ui.render();
+        return;
+      }
       case 'gamepadRumble': {
         this.settings.gamepadRumble = value === 'on' || value === true;
         if (!this.settings.gamepadRumble) this.stopRumble();
@@ -594,6 +653,7 @@ export class Game {
     v.resetToTrack(tr, clamp(v.s, tr.startS, tr.finishS - 10), 0);
     this.race.resets++;
     this.race.phase = this.race.phase === 'countdown' ? 'countdown' : 'racing';
+    this.pendingReplayReset = true;
     this.cam.reset(); resetAutopilot(v);
     this.audio.beep(330, 0.1, 0.1);
   }
@@ -619,6 +679,242 @@ export class Game {
     } else if (act === 'toMenu') {
       this.goTitle();
     }
+  }
+
+  // ------------------------------------------------------------------ ghost library / codes
+  async refreshGhostLibrary() {
+    this.ghostRuns = await listGhostRuns();
+  }
+
+  ghostChoices(stage: StageId, car: CarId): { hasBest: boolean; runs: GhostRun[] } {
+    const rec = this.records.best[recKey(stage, car)];
+    return { hasBest: !!rec?.ghost, runs: this.ghostRuns.filter(r => ghostRunFits(r, stage, car)) };
+  }
+
+  /** Persisted pick, validated against the current library; unknown ids fall back to 'best'. */
+  ghostPick(stage: StageId, car: CarId): string {
+    const key = recKey(stage, car);
+    const pick = this.settings.ghostSelection?.[key] ?? 'best';
+    if (pick === 'best') return 'best';
+    return resolveGhostPick(this.ghostRuns, stage, car, pick)?.id ?? 'best';
+  }
+
+  private ghostErrorKey(code: GhostCodeErrorCode | 'storage' | 'encode'): string {
+    return code === 'storage' ? 'ghost.err.storage' : code === 'encode' ? 'ghost.err.encode' : `ghost.err.${code}`;
+  }
+
+  openGhostImport() {
+    this.ghostDialog = { mode: 'import', code: '', msgKey: '', error: false, busy: false };
+    this.ui.render();
+  }
+
+  private async resolveExportRecord(stage: StageId, car: CarId, target: 'selected' | 'best'): Promise<GhostRecord | null> {
+    if (this.bestGhostSave) await this.bestGhostSave;
+    let rec: GhostRecord | null = null;
+    if (target === 'selected') {
+      const id = this.ghostPick(stage, car);
+      if (id !== 'best') rec = this.ghostRuns.find(r => r.id === id) ?? null;
+    }
+    if (!rec) rec = await getGhost(recKey(stage, car));
+    return rec;
+  }
+
+  async exportGhostCode(stage: StageId = this.selection.stage, car: CarId = this.selection.car, target: 'selected' | 'best' = 'selected'): Promise<string | null> {
+    const rec = await this.resolveExportRecord(stage, car, target);
+    return rec ? encodeGhostCode(rec) : null;
+  }
+
+  async openGhostExport(target: 'selected' | 'best' = 'selected') {
+    const stage = this.selection.stage, car = this.selection.car;
+    const rec = await this.resolveExportRecord(stage, car, target);
+    if (!rec) { this.ui.toast(t('ghost.noGhost'), 'bad'); return; }
+    try {
+      const code = await encodeGhostCode(rec);
+      this.ghostDialog = { mode: 'export', code, msgKey: '', error: false, busy: false };
+      this.ui.render();
+    } catch (err) {
+      const code = err instanceof GhostCodeError ? err.code : 'encode';
+      this.ui.toast(t(this.ghostErrorKey(code)), 'bad');
+    }
+  }
+
+  async openResultsGhostExport() {
+    if (this.screen !== 'results') return;
+    await this.openGhostExport('best');
+  }
+
+  async copyGhostCode() {
+    const d = this.ghostDialog;
+    if (!d || d.mode !== 'export') return;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        // The async clipboard can stay pending when a browser blocks the permission;
+        // don't leave the dialog stuck — fall back to the textarea copy path.
+        const write = navigator.clipboard.writeText(d.code).then(() => true, () => false);
+        ok = await Promise.race([write, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 700))]);
+      }
+    } catch { ok = false; }
+    if (!ok) {
+      const ta = document.querySelector('#ghost-code-text') as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.focus(); ta.select();
+        try { ok = !!(document as any).execCommand?.('copy'); } catch { ok = false; }
+      }
+    }
+    d.msgKey = ok ? 'ghost.copied' : 'ghost.copyManual';
+    d.error = false;
+    this.ui.render();
+  }
+
+  /** Decode + validate + persist an imported rival. Never touches records or best slots. */
+  async importGhostCode(text: string): Promise<{ ok: boolean; error?: GhostCodeErrorCode | 'storage'; run?: GhostRun }> {
+    let rec: GhostRecord;
+    try { rec = await decodeGhostCode(text); }
+    catch (err) { return { ok: false, error: err instanceof GhostCodeError ? err.code : 'corrupt' }; }
+    const run = await addImportedGhost(rec);
+    if (!run) return { ok: false, error: 'storage' };
+    await this.refreshGhostLibrary();
+    // Preselect the rival for the imported ghost's stage with the player's current car;
+    // the garage picker can still switch back to My best or another saved run.
+    if (!this.settings.ghostSelection) this.settings.ghostSelection = {};
+    this.settings.ghostSelection[recKey(run.stage, this.selection.car)] = run.id;
+    saveSettings(this.settings);
+    return { ok: true, run };
+  }
+
+  async submitGhostImport(text: string) {
+    const d = this.ghostDialog;
+    if (!d || d.mode !== 'import' || d.busy) return;
+    d.code = text; d.busy = true; d.msgKey = ''; d.error = false;
+    const res = await this.importGhostCode(text);
+    if (res.ok && res.run) {
+      this.ghostDialog = null;
+      const key = res.run.stage === this.selection.stage ? 'ghost.imported' : 'ghost.importedOther';
+      this.ui.toast(t(key, { stage: t(STAGES[res.run.stage].nameKey), car: t(CARS[res.run.car].nameKey) }), 'good');
+      this.ui.render();
+      return;
+    }
+    const cur = this.ghostDialog;
+    if (cur) {
+      cur.busy = false; cur.error = true;
+      cur.msgKey = this.ghostErrorKey(res.error ?? 'corrupt');
+      this.ui.render();
+    }
+  }
+
+  async deleteGhostRun(id: string) {
+    const run = this.ghostRuns.find(r => r.id === id);
+    if (!run) return;
+    const ok = await removeGhostRun(id);
+    if (!ok) { this.ui.toast(t('ghost.err.storage'), 'bad'); return; }
+    await this.refreshGhostLibrary();
+    let changed = false;
+    for (const [k, v] of Object.entries(this.settings.ghostSelection ?? {})) {
+      if (v === id) { this.settings.ghostSelection[k] = 'best'; changed = true; }
+    }
+    if (changed) saveSettings(this.settings);
+    this.ui.toast(t('ghost.deleted'), 'info');
+    this.ui.render();
+  }
+
+  // ------------------------------------------------------------------ stage recap
+  recapPlayback(): RecapPlayback | null {
+    return this.recap ? recapAt(this.recap.plan, this.recap.elapsed) : null;
+  }
+
+  getRecapInfo() {
+    if (!this.recap || !this.lastReplay) return null;
+    const pb = this.recapPlayback()!;
+    return {
+      stage: this.lastReplay.stage, car: this.lastReplay.car, livery: this.lastReplay.livery,
+      clipKind: pb.clip.kind, clipIndex: pb.clipIndex, clipCount: this.recap.plan.clips.length,
+      shotKind: pb.shot.kind, shotIndex: pb.shotIndex, replayTime: pb.replayTime, elapsed: pb.elapsed,
+      duration: pb.duration, progress: pb.progress,
+    };
+  }
+
+  /** Start the auto/rewatch recap from the Results screen. Returns false if no usable replay. */
+  watchRecap(silent = false): boolean {
+    if (this.screen !== 'results' || !this.lastReplay || !this.track) return false;
+    const plan = planRecap(this.lastReplay, { reduceMotion: this.reduceMotion });
+    if (!plan) { if (!silent) this.ui.toast(t('recap.unavailable'), 'info'); return false; }
+    this.recap = { plan, elapsed: 0 };
+    this.ghostDialog = null;
+    this.particles.clear();
+    this.input.setCapturing(false);
+    this.stopRumble();
+    this.ui.render();
+    return true;
+  }
+
+  skipRecap() {
+    if (!this.recap) return;
+    this.recap = null;
+    this.input.setCapturing(false);
+    this.stopRumble();
+    this.ui.render();
+  }
+
+  private updateRecap(dt: number) {
+    if (!this.recap) return;
+    this.recap.elapsed = Math.min(this.recap.plan.duration, this.recap.elapsed + clamp(dt, 0, 0.1));
+    if (this.recap.elapsed >= this.recap.plan.duration - 1e-4) { this.skipRecap(); return; }
+    this.audio.update(this.audioState());
+  }
+
+  private initReplayRecording() {
+    const tr = this.track;
+    if (!tr) return;
+    this.replayRec = new ReplayRecorder(this.selection.stage, this.selection.car, this.selection.livery);
+    this.replayStep = 0;
+    this.replaySpins = [0, 0, 0, 0];
+    this.replayFinishMarked = false;
+    this.pendingReplayReset = false;
+    this.captureReplaySample(0, true);
+  }
+
+  private captureReplaySample(t: number, zeroInputs = false) {
+    const v = this.vehicle, rec = this.replayRec;
+    if (!v || !rec) return;
+    const pose = v.visualPose(1);
+    const tel = v.telemetry;
+    rec.add({
+      t,
+      p: [pose.p[0], pose.p[1], pose.p[2]],
+      q: [pose.q[0], pose.q[1], pose.q[2], pose.q[3]],
+      travel: [pose.travel[0], pose.travel[1], pose.travel[2], pose.travel[3]],
+      steer: -v.wheelSteerAngle,
+      wheelSpin: [this.replaySpins[0], this.replaySpins[1], this.replaySpins[2], this.replaySpins[3]],
+      throttle: zeroInputs ? 0 : v.throttle,
+      brake: zeroInputs ? 0 : v.brake,
+      steerInput: zeroInputs ? 0 : v.steer,
+      handbrake: zeroInputs ? 0 : v.handbrake,
+      gear: v.gear,
+      speed: Math.abs(tel.speed),
+      rpm: tel.rpm,
+      s: v.s,
+      lateral: tel.lateral,
+      slip: tel.slipRear + tel.slipFront,
+      onRoad: tel.onRoad,
+    });
+  }
+
+  private recordReplayStep(collisionHard: number, landed: number) {
+    const v = this.vehicle, rec = this.replayRec;
+    if (!v || !rec) return;
+    this.replayStep++;
+    const t = this.replayStep * FIXED_DT;
+    const map = [1, 0, 3, 2]; // GLB order FL, FR, RL, RR
+    for (let i = 0; i < 4; i++) this.replaySpins[i] += v.wheelOmega[map[i]] * FIXED_DT;
+    if (this.pendingReplayReset) { rec.addEvent(t, 'reset'); this.pendingReplayReset = false; }
+    if (collisionHard > 250) rec.addEvent(t, 'collision', collisionHard);
+    if (landed > 2.4) rec.addEvent(t, 'landing', landed);
+    if (this.race.finished && !this.replayFinishMarked) {
+      rec.markFinish(t, this.race.finishTime);
+      this.replayFinishMarked = true;
+    }
+    if (this.replayStep % 4 === 0) this.captureReplaySample(t, false);
   }
 
   // ------------------------------------------------------------------ countdown / HUD helpers
@@ -662,6 +958,19 @@ export class Game {
 
   private audioState(): AudioState {
     const v = this.vehicle, tr = this.track;
+    if (this.screen === 'results' && this.recap && this.lastReplay && tr) {
+      const pb = this.recapPlayback();
+      const s = pb ? sampleReplay(this.lastReplay, pb.replayTime) : null;
+      if (s) {
+        const rep = this.lastReplay;
+        return {
+          rpm: s.rpm, throttle: s.throttle, speed: s.speed, gear: s.gear, surface: tr.def.surface,
+          zone: s.onRoad ? 0 : 2, slipRear: s.slip * 0.5, slipFront: s.slip * 0.5, airborne: false,
+          braking: s.brake, shifting: false, boost: 0, paused: false, inRace: true,
+          crowdLevel: this.crowdLevelAt(s.s), stage: rep.stage, night: this.timeOfDayFor(rep.stage) === 'night',
+        };
+      }
+    }
     if (this.screen !== 'race' || !v || !tr) {
       return { rpm: 900, throttle: 0, speed: 0, gear: 1, surface: 'tarmac', zone: 0, slipRear: 0, slipFront: 0, airborne: false, braking: 0, shifting: false, boost: 0, paused: false, inRace: false, crowdLevel: 0, stage: this.selection.stage, night: false };
     }
@@ -694,6 +1003,10 @@ export class Game {
       this.audio.update({ ...this.audioState(), paused: true });
       return;
     }
+    if (this.screen === 'results' && this.recap) {
+      this.updateRecap(dt);
+      return;
+    }
     if (this.screen === 'title' || this.screen === 'garage' || this.screen === 'loading') {
       this.menuT += dt;
       for (const p of this.particles.particles) p.active = false;
@@ -721,6 +1034,14 @@ export class Game {
     const input = this.input;
     // Fullscreen shortcut F works on every screen, including active driving.
     if (input.consume('KeyF')) { this.toggleFullscreen(); return; }
+    if (this.recap) {
+      if (input.consume('Escape') || input.consume('Enter') || input.consume('Space') || input.consume('GamepadPause')) this.skipRecap();
+      return;
+    }
+    if (this.ghostDialog) {
+      if (input.consume('Escape')) { this.ghostDialog = null; this.ui.render(); }
+      return;
+    }
     if (this.photo.active) {
       if (input.consume('Escape') || input.consume('KeyP') || input.consume('GamepadPause')) { this.exitPhoto(); return; }
       if (input.consume('KeyH')) { this.photo.hideUI = !this.photo.hideUI; this.ui.updatePhotoUI(); }
@@ -784,6 +1105,7 @@ export class Game {
         for (let i = 0; i < 4; i++) { v.wheelOmega[i] = 0; }
         race.wheelSpin = [0, 0, 0, 0];
         race.ghostSpin = 0; race.recTimer = 0; race.recording = [];
+        this.initReplayRecording();
         this.simAccum = 0; resetAutopilot(v);
       }
       this.audio.update(this.audioState());
@@ -832,6 +1154,7 @@ export class Game {
       }
       if (ev.reset > 0) {
         race.resets++; this.cam.reset(); resetAutopilot(v);
+        this.pendingReplayReset = true;
         if (race.phase === 'coasting') { race.phase = 'done'; break; }
       }
       this.emitParticles(FIXED_DT, input);
@@ -862,6 +1185,7 @@ export class Game {
               const d = tn - rec.splits[race.splitIndex];
               this.ui.flashSplit(formatDelta(d), d <= 0 ? 'good' : 'bad');
             } else this.ui.flashSplit(formatTime(tn), 'neutral');
+            if (this.replayRec) this.replayRec.addEvent((this.replayStep + 1) * FIXED_DT, 'split', race.splitIndex);
             race.splitIndex++;
           }
         }
@@ -875,6 +1199,9 @@ export class Game {
         race.coastT -= FIXED_DT;
         if (v.s >= tr.finishS + 28) race.coastT = Math.min(race.coastT, 0.15);
         if (race.coastT <= 0) { race.phase = 'done'; break; }
+      }
+      if (this.replayRec && (race.phase === 'racing' || race.phase === 'coasting')) {
+        this.recordReplayStep(ev.collisionHard, ev.landed);
       }
       steps++;
     }
@@ -1033,12 +1360,16 @@ export class Game {
     const isNewBest = isNewBestTime(time, prevBest);
     const splits = [...this.race.splitTimes];
     const medal = stageMedal(time, def.benchmarks);
+    this.lastReplay = this.replayRec?.finish() ?? null;
+    this.replayRec = null;
     let ghostSaved = false;
     if (isNewBest) {
-      this.records.best[key] = { time, splits, date: Date.now(), car: carId, livery, ghost: true };
+      const date = Date.now();
+      this.records.best[key] = { time, splits, date, car: carId, livery, ghost: true };
       saveRecords(this.records);
-      const rec: GhostRecord = { car: carId, livery, stage: stageId, time, samples: new Float32Array(this.race.recording), splitTimes: splits };
-      putGhost(key, rec);
+      const rec: GhostRecord = { car: carId, livery, stage: stageId, time, samples: new Float32Array(this.race.recording), splitTimes: splits, date };
+      // Archives the previous best as a local rival, then stores this run as the new best.
+      this.bestGhostSave = saveBestGhost(key, rec).then(() => this.refreshGhostLibrary()).catch(() => {});
       ghostSaved = true;
     }
     const liveryId = CARS[carId].liveries[livery]?.id ?? CARS[carId].liveries[0].id;
@@ -1071,12 +1402,14 @@ export class Game {
     }
     this.results = results;
     this.screen = 'results';
+    this.recap = null; this.ghostDialog = null;
     this.paused = false; this.settingsOpen = false; this.photo.active = false;
     this.input.setCapturing(false);
     this.autoDrive = false; this.testInput = null;
     // Refresh menu pose in case the car/stage world is reused
     if (this.currentWorldId === stageId) this.refreshMenuPose();
     this.ui.render();
+    if (this.settings.stageRecap && this.lastReplay) this.watchRecap(true);
   }
 
   // ------------------------------------------------------------------ photo mode
@@ -1292,16 +1625,22 @@ export class Game {
     let ghost: RenderCar | null = null;
     let lights: RenderLight[] = [];
     let dirt = 0.12, speedNorm = 0, braking = 0, stageTime = 0, snow = env.snowfall * q.weatherMul, dust = env.dustMotes * q.weatherMul, rain = weather.rain * q.weatherMul, noBlur = false;
-    const carId = this.selection.car;
-    const livery = CARS[carId].liveries[this.selection.livery] ?? CARS[carId].liveries[0];
-    const views = CARS[carId].views;
     const isRace = this.screen === 'race' && !!this.vehicle;
+    const recapPb = this.screen === 'results' && this.recap && this.lastReplay ? this.recapPlayback() : null;
+    const recapSample = recapPb && this.lastReplay ? sampleReplay(this.lastReplay, recapPb.replayTime) : null;
+    const isRecap = !!recapPb && !!recapSample && !!this.lastReplay;
+    const carId = isRecap ? this.lastReplay!.car : this.selection.car;
+    const liveryIdx = isRecap ? this.lastReplay!.livery : this.selection.livery;
+    const livery = CARS[carId].liveries[liveryIdx] ?? CARS[carId].liveries[0];
+    const views = CARS[carId].views;
 
     if (this.photo.active) {
       const fwd: V3 = [Math.sin(this.photo.yaw) * Math.cos(this.photo.pitch), Math.sin(this.photo.pitch), Math.cos(this.photo.yaw) * Math.cos(this.photo.pitch)];
       camera = buildCamera(this.photo.pos, fwd, [0, 1, 0], this.photo.fovDeg, aspect, 0.06, 1800);
     } else if (isRace) {
       camera = this.currentCamera ?? this.menuCamera(aspect);
+    } else if (isRecap && recapPb) {
+      camera = buildReplayCamera(recapPb.shot, this.lastReplay!, recapPb.replayTime, tr, aspect);
     } else {
       if (!this.menuPose) this.refreshMenuPose();
       camera = this.menuCamera(aspect);
@@ -1321,6 +1660,16 @@ export class Game {
       lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
       dirt = this.race.dirt; speedNorm = clamp(Math.abs(v.telemetry.speed) / 42, 0, 1); braking = clamp(v.brake, 0, 1);
       stageTime = this.race.elapsed; noBlur = this.photo.active || this.race.phase === 'countdown';
+    } else if (isRecap && recapSample) {
+      const sp = recapSample;
+      player = {
+        modelId: carId, livery, p: sp.p, q: sp.q, steer: sp.steer,
+        wheels: [0, 1, 2, 3].map(i => ({ steer: 0, spin: sp.wheelSpin[i] })),
+        travel: sp.travel,
+      };
+      lights = this.buildLights({ p: sp.p, q: sp.q }, env, night);
+      dirt = 0.22; speedNorm = clamp(sp.speed / 42, 0, 1); braking = clamp(sp.brake, 0, 1);
+      stageTime = sp.t; noBlur = true;
     } else {
       const pose = this.menuPose!;
       player = {
@@ -1341,7 +1690,7 @@ export class Game {
       time: this.photo.active ? this.photo.frozenTime : this.timeAbs,
       stageTime, startS: tr.startS, finishS: tr.finishS,
       car: player, ghost, dirt, speedNorm: noBlur && this.photo.active ? 0 : speedNorm, braking,
-      headlights: env.headlights && (this.screen === 'race' || this.screen === 'title' || this.screen === 'garage'),
+      headlights: env.headlights && (this.screen === 'race' || this.screen === 'title' || this.screen === 'garage' || isRecap),
       lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, weatherRain: rain, noSpeedBlur: noBlur,
       rain: weather.rain, mist: weather.mist, wipers: isRace ? this.race.wipers : null,
       interiorView, night,
@@ -1375,6 +1724,7 @@ export class Game {
     this.tick(dt);
     this.renderNow(dt);
     this.ui.updateHUD(dt);
+    this.ui.updateRecapUI();
     this.ui.updatePhotoUI();
     this.input.endFrame();
     // perf + adaptive resolution
@@ -1465,6 +1815,10 @@ export class Game {
       },
       language: this.lang, quality: this.settings.quality, renderScale: this.renderScale, internal: [this.renderer.internalW, this.renderer.internalH],
       canvas: [this.canvas.width, this.canvas.height], fullscreen: this.fullscreen, ghostLoaded: !!this.race.ghostRec, ghostSamples: this.race.ghostRec ? Math.floor(this.race.ghostRec.samples.length / 9) : 0,
+      ghostPick: this.ghostPick(this.selection.stage, this.selection.car),
+      ghostRuns: this.ghostRuns.map(r => ({ id: r.id, source: r.source, stage: r.stage, car: r.car, livery: r.livery, time: r.time, date: r.date, samples: Math.floor(r.samples.length / 9) })),
+      ghostDialog: this.ghostDialog ? { mode: this.ghostDialog.mode, msgKey: this.ghostDialog.msgKey, error: this.ghostDialog.error, codeLength: this.ghostDialog.code.length } : null,
+      stageRecap: this.settings.stageRecap, recapActive: !!this.recap, recapAvailable: !!this.lastReplay, recap: this.getRecapInfo(),
       results: this.results ? { kind: this.results.kind, time: this.results.time, medal: this.results.medal, newBest: this.results.isNewBest, championship: this.results.championship ? { total: this.results.championship.total, difficulty: this.results.championship.difficulty, finalMedal: this.results.championship.finalMedal, newChampBest: this.results.championship.newChampBest } : undefined } : null,
       championship: this.championship ? { stageIndex: this.championship.stageIndex, times: this.championship.times, difficulty: this.championship.difficulty } : null,
       hudVisible: this.screen === 'race' && !(this.paused && !this.photo.active),
@@ -1531,7 +1885,18 @@ export class Game {
       setQuality: (q: QualityId) => g.changeSetting('quality', q),
       setSetting: (k: string, v: any) => g.changeSetting(k, v),
       setTimeOfDay: (stage: StageId, tod: TimeOfDay) => g.changeSetting('timeOfDay', { stage, tod }),
-      ui: () => ({ screen: g.screen, paused: g.paused, settingsOpen: g.settingsOpen, photo: g.photo.active, fullscreen: g.fullscreen, muted: g.muted, toast: document.querySelector('#toast')?.textContent || '', title: document.title, lang: document.documentElement.lang }),
+      ui: () => ({ screen: g.screen, paused: g.paused, settingsOpen: g.settingsOpen, ghostDialog: g.ghostDialog?.mode ?? null, photo: g.photo.active, fullscreen: g.fullscreen, muted: g.muted, toast: document.querySelector('#toast')?.textContent || '', title: document.title, lang: document.documentElement.lang }),
+      skipRecap: () => g.skipRecap(),
+      watchRecap: () => g.watchRecap(),
+      recap: () => g.getRecapInfo(),
+      seekRecap: (t: number) => { if (g.recap) g.recap.elapsed = clamp(t, 0, g.recap.plan.duration - 0.01); },
+      exportGhostCode: (opts: any = {}) => g.exportGhostCode(opts.stage ?? g.selection.stage, opts.car ?? g.selection.car, opts.target ?? 'selected'),
+      importGhostCode: (code: string) => g.importGhostCode(code),
+      openGhostImport: () => g.openGhostImport(),
+      openGhostExport: (target: 'selected' | 'best' = 'selected') => g.openGhostExport(target),
+      selectGhost: (id: string) => g.changeSetting('ghostSelection', id),
+      deleteGhost: (id: string) => g.deleteGhostRun(id),
+      refreshGhosts: () => g.refreshGhostLibrary(),
       goTitle: () => g.goTitle(),
     };
   }
