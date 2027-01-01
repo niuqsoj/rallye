@@ -315,6 +315,8 @@ const D: Record<string, TranslationEntry> = {
   'settings.cam.cockpit': { en: 'Cockpit', fr: 'Cockpit' },
   'settings.windshieldFx': { en: 'Windscreen dirt & cracks', fr: 'Pare-brise : poussière et fissures' },
   'settings.windshieldFxNote': { en: 'Cockpit view only: dust and spray build up on the glass, and hard impacts leave short cracks away from your sightline.', fr: 'Vue cockpit uniquement : poussière et projections s’accumulent sur le pare-brise, et les chocs violents y laissent de courtes fissures hors de votre ligne de visée.' },
+  'settings.noddingDog': { en: 'Nodding dog', fr: 'Chien qui hoche la tête' },
+  'settings.noddingDogNote': { en: 'Cockpit view only: a plush dog on the dashboard nods with braking, cornering, road bumps and landings.', fr: 'Vue cockpit uniquement : un chien en peluche posé sur le tableau de bord hoche la tête au freinage, en virage, sur les bosses et aux atterrissages.' },
   'settings.gamepadRumble': { en: 'Gamepad vibration', fr: 'Vibrations de la manette' },
   'settings.gamepadRumbleNote': { en: 'Vibrates only off-road, with a single pulse when hitting a tree or barrier.', fr: 'Ne vibre qu’en dehors de la route, avec une seule impulsion en cas de choc contre un arbre ou une barrière.' },
   'settings.assists': { en: 'ABS & traction control are always on for clean, forgiving launches.', fr: 'ABS et antipatinage sont toujours actifs pour des départs propres et tolérants.' },

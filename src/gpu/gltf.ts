@@ -2,7 +2,7 @@ import { m4identity, m4mul, quatFromMat, quatRotate, type V3 } from '../math';
 
 export type CarMatKind =
   | 'paint' | 'secondary' | 'glass' | 'trim' | 'chrome' | 'rim' | 'rubber'
-  | 'lampFront' | 'lampRear' | 'interior' | 'decal' | 'other';
+  | 'lampFront' | 'lampRear' | 'interior' | 'decal' | 'plush' | 'other';
 
 export interface CarMaterial {
   name: string;
@@ -20,11 +20,11 @@ export interface CarPart {
   material: CarMaterial;
   vertices: Float32Array; // pos3 normal3 (stride 24)
   indices: Uint32Array;
-  role: 'static' | 'wheel' | 'steering' | 'wiper';
+  role: 'static' | 'wheel' | 'steering' | 'wiper' | 'dogBase' | 'dogHead';
   wheelIndex: number; // 0 FL, 1 FR, 2 RL, 3 RR, -1 otherwise
   wiperIndex: number; // 0 driver (+X) wiper, 1 passenger (-X) wiper, -1 otherwise
   pivot: V3;
-  cabin: boolean; // belongs to the interior / steering-wheel nodes (cabin-space material + cockpit fill)
+  cabin: boolean; // belongs to the interior / steering-wheel / nodding-dog nodes (cabin-space material + cockpit fill)
 }
 
 /** Rest geometry for one cockpit windscreen wiper, used for rotation and shader clearing trails. */
@@ -48,7 +48,7 @@ export interface CarModel {
 }
 
 function isCabinNode(nodeName: string): boolean {
-  return /(?:^|[_ -])(interior|steering[_ -]?wheel)(?:$|[._ -])/.test(nodeName.toLowerCase());
+  return /(?:^|[_ -])(interior|steering[_ -]?wheel|nodding[_ -]?dog(?:[_ -]?(?:base|head))?)(?:$|[._ -])/.test(nodeName.toLowerCase());
 }
 
 /** Plane normal (smallest-variance axis) of the steering-wheel mesh = steering column axis, oriented forward (+Z). */
@@ -153,6 +153,7 @@ function classifyMaterial(matName: string, nodeName: string): CarMatKind {
   if (/rubber|tire|tyre/.test(s)) return 'rubber';
   if (/\brim\b|wheel[_ -]?rim|alloy/.test(s)) return 'rim';
   if (/chrome|mirror_metal/.test(s)) return 'chrome';
+  if (/^dog[_ -]|plush/.test(matName.toLowerCase())) return 'plush';
   if (/interior|seat|dashboard|cockpit|roll[_ -]?cage/.test(s)) return 'interior';
   if (/decal|sticker|livery|number|badge/.test(s)) return 'decal';
   if (/trim|plastic|grille|intake|mud|flap|underbody|vent/.test(s)) return 'trim';
@@ -167,7 +168,8 @@ const KIND_DEFAULTS: Record<CarMatKind, { metal: number; rough: number }> = {
   paint: { metal: 0.35, rough: 0.26 }, secondary: { metal: 0.3, rough: 0.32 }, glass: { metal: 0.0, rough: 0.06 },
   trim: { metal: 0.0, rough: 0.72 }, chrome: { metal: 0.95, rough: 0.16 }, rim: { metal: 0.65, rough: 0.3 },
   rubber: { metal: 0.0, rough: 0.9 }, lampFront: { metal: 0.0, rough: 0.15 }, lampRear: { metal: 0.0, rough: 0.22 },
-  interior: { metal: 0.0, rough: 0.85 }, decal: { metal: 0.0, rough: 0.55 }, other: { metal: 0.1, rough: 0.65 },
+  interior: { metal: 0.0, rough: 0.85 }, decal: { metal: 0.0, rough: 0.55 }, plush: { metal: 0.0, rough: 0.92 },
+  other: { metal: 0.1, rough: 0.65 },
 };
 
 type Mat4 = Float32Array;
@@ -250,6 +252,9 @@ function roleInfo(name: string): { role: CarPart['role']; wheel: number; wiper: 
   // Wiper indices first: `wiper_0` is the driver (+X) blade, `wiper_1` the passenger (-X) blade.
   const pm = /(?:^|[_ -])wiper[_ -]?([01])(?:$|[._ -])/.exec(n);
   if (pm) return { role: 'wiper', wheel: -1, wiper: pm[1] === '0' ? 0 : 1 };
+  // Nodding dog: pivoted base on the dashboard + spring-mounted head (pivot at the neck).
+  const dm = /(?:^|[_ -])nodding[_ -]?dog[_ -]?(base|head)(?:$|[._ -])/.exec(n);
+  if (dm) return { role: dm[1] === 'base' ? 'dogBase' : 'dogHead', wheel: -1, wiper: -1 };
   if (/steer/.test(n)) return { role: 'steering', wheel: -1, wiper: -1 };
   const wm = /(?:^|[_ -])wheel[_ -]?(fl|fr|rl|rr)(?:$|[._ -])/.exec(n);
   if (wm) {

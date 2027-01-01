@@ -180,6 +180,26 @@ def loft(part, rings, mat, closed=True, cap_start=True, cap_end=True, loop=False
     return faces
 
 
+def add_ellipsoid(part, center, radii, mat, segs=14, rings=7, xf=None, smooth=True):
+    """Closed ellipsoid built from horizontal rings. `xf(x, f, z) -> (x, f, z)` maps
+    local car-space points into the part's coordinate frame (used by the nodding dog)."""
+    cx, cf, cz = center
+    rx, rf, rz = radii
+    n = max(4, rings)
+    ring_list = []
+    for i in range(n + 1):
+        phi = -math.pi * 0.5 + math.pi * i / n
+        rr = max(0.0005, math.cos(phi))
+        z = cz + rz * math.sin(phi)
+        ring = []
+        for k in range(segs):
+            a = 2 * math.pi * k / segs
+            p = (cx + rx * rr * math.cos(a), cf + rf * rr * math.sin(a), z)
+            ring.append(xf(*p) if xf else p)
+        ring_list.append(ring)
+    return loft(part, ring_list, mat, closed=True, cap_start=True, cap_end=True, smooth=smooth)
+
+
 def add_box(part, center, size, mat, bevel=0.0, segs=2, rot=None, smooth=True):
     """Axis-aligned beveled box. center/size in car-space; rot = Euler deg (Blender space)."""
     mi = part.mi(mat)
@@ -442,6 +462,89 @@ def build_cockpit_wiper(part, can, pts, width, out_t, in_t, mat, sub=4, lift=0.0
     pivot = cs[-1]
     sweep_ribbon(part, [c - pivot for c in cs], ns, width, out_t, in_t, mat)
     return (pivot.x, pivot.y, pivot.z)
+
+
+def make_dog_materials():
+    """Classic tan plush nodding-dog materials (shared names across all cars)."""
+    fur = make_mat("dog_fur", (0.58, 0.30, 0.11), 0.0, 0.94)
+    cream = make_mat("dog_cream", (0.86, 0.74, 0.52), 0.0, 0.92)
+    dark = make_mat("dog_dark", (0.075, 0.042, 0.026), 0.0, 0.62)
+    collar = make_mat("dog_collar", (0.46, 0.018, 0.014), 0.0, 0.58)
+    return fur, cream, dark, collar
+
+
+def build_nodding_dog(base, head, fur, cream, dark, collar, metal, base_mat,
+                      pivot, yaw_deg=143.0, scale=0.72):
+    """Build a classic tan plush dashboard dog into two pivoted nodes.
+
+    `base` holds the magnet pad, sitting body, paws, collar, tail and neck spring
+    (mesh local to `pivot` on the dashboard). `head` holds the spring-mounted head,
+    snout, floppy ears and tongue with its origin at the neck pivot so the runtime
+    can nod/tilt it. Both nodes face `yaw_deg` in car space (0 = +f, 90 = +x).
+    Returns (base_pivot, head_pivot) in car space.
+    """
+    cos_y, sin_y = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    neck_z = 0.150
+
+    def dw(x, f, z):
+        x *= scale; f *= scale; z *= scale
+        return (x * cos_y + f * sin_y, -x * sin_y + f * cos_y, z)
+
+    def ell(part, center, radii, mat, segs=14, rings=7, xf=dw):
+        return add_ellipsoid(part, center, radii, mat, segs=segs, rings=rings, xf=xf)
+
+    def coil(part, z0, z1, radius, turns, wire, mat, xf=dw, sides=6):
+        pts = []
+        n = max(8, int(turns * 14))
+        for i in range(n + 1):
+            t = i / n
+            a = 2 * math.pi * turns * t
+            pts.append(xf(radius * math.cos(a), radius * math.sin(a), z0 + (z1 - z0) * t))
+        tube(part, pts, wire * scale, mat, sides=sides)
+
+    def torus(part, center, major, minor, mat, xf=dw, segs=20, sides=8):
+        cx, cf, cz = center
+        rings = []
+        for i in range(segs):
+            a = 2 * math.pi * i / segs
+            ca, sa = math.cos(a), math.sin(a)
+            ring = []
+            for k in range(sides):
+                b = 2 * math.pi * k / sides
+                r = major + minor * math.cos(b)
+                ring.append(xf(cx + r * ca, cf + r * sa, cz + minor * math.sin(b)))
+            rings.append(ring)
+        loft(part, rings, mat, closed=True, cap_start=False, cap_end=False, loop=True)
+
+    # ---- base node: pad, magnet, seated plush body, legs, tail, collar, spring
+    ell(base, (0.0, 0.0, 0.005), (0.043, 0.043, 0.005), base_mat, segs=18, rings=4)
+    ell(base, (0.0, 0.0, 0.014), (0.034, 0.034, 0.007), metal, segs=18, rings=4)
+    ell(base, (0.0, -0.004, 0.077), (0.050, 0.054, 0.062), fur, segs=18, rings=9)
+    ell(base, (0.0, 0.030, 0.070), (0.032, 0.033, 0.044), cream, segs=16, rings=8)
+    for sx in (-1.0, 1.0):
+        ell(base, (sx * 0.036, -0.024, 0.047), (0.024, 0.032, 0.032), fur, segs=14, rings=7)
+        ell(base, (sx * 0.024, 0.040, 0.044), (0.014, 0.015, 0.036), fur, segs=12, rings=6)
+        ell(base, (sx * 0.024, 0.048, 0.022), (0.017, 0.023, 0.013), cream, segs=12, rings=6)
+    tube(base, [dw(0.0, -0.048, 0.050), dw(0.0, -0.066, 0.062), dw(0.0, -0.074, 0.082),
+                dw(0.0, -0.070, 0.100)],
+         [0.011 * scale, 0.009 * scale, 0.007 * scale, 0.004 * scale], fur, sides=8)
+    torus(base, (0.0, 0.0, 0.130), 0.036, 0.0065, collar)
+    ell(base, (0.0, 0.039, 0.123), (0.009, 0.005, 0.009), metal, segs=10, rings=5)
+    coil(base, 0.132, 0.154, 0.014, 2.3, 0.0026, metal)
+
+    # ---- head node: mesh local to the neck pivot (origin at 0, 0, neck_z)
+    def dh(x, f, z):
+        return dw(x, f, z)
+
+    ell(head, (0.0, 0.010, 0.042), (0.052, 0.054, 0.048), fur, segs=18, rings=9, xf=dh)
+    ell(head, (0.0, 0.056, 0.032), (0.028, 0.034, 0.024), cream, segs=16, rings=8, xf=dh)
+    ell(head, (0.0, 0.089, 0.038), (0.011, 0.009, 0.009), dark, segs=10, rings=5, xf=dh)
+    ell(head, (0.0, 0.087, 0.018), (0.010, 0.013, 0.005), collar, segs=10, rings=5, xf=dh)
+    for sx in (-1.0, 1.0):
+        ell(head, (sx * 0.022, 0.056, 0.061), (0.0075, 0.005, 0.008), dark, segs=10, rings=5, xf=dh)
+        ell(head, (sx * 0.053, 0.004, 0.031), (0.013, 0.027, 0.046), dark, segs=14, rings=7, xf=dh)
+
+    return pivot, (pivot[0], pivot[1], pivot[2] + neck_z * scale)
 
 
 def prism_z(part, poly_xf, z0, z1, mat, smooth=True):
