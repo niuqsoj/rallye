@@ -22,6 +22,7 @@ import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets
 import { createWindshieldState, tickWindshield, addWindshieldImpact, type WindshieldState } from './windshield';
 import { weatherProfile, createWiperState, updateWipers, type WiperState } from './wipers';
 import { createSkidState, clearSkidState, resetSkidTrail, updateSkidMarks } from './skidmarks';
+import { createNoddingDogState, resetNoddingDog, updateNoddingDog, type NoddingDogState } from './noddingDog';
 import { GameUI } from './ui';
 import {
   stageMedal, isNewBestTime, champTarget, championshipFinalMedal, cloneChampionship,
@@ -95,6 +96,7 @@ export interface RaceState {
   dirt: number;
   windshield: WindshieldState;
   wipers: WiperState;
+  noddingDog: NoddingDogState;
 }
 
 interface WorldEntry { track: Track; world: WorldData }
@@ -256,6 +258,7 @@ export class Game {
       ghostRec: null, ghostSpin: 0, wheelSpin: [0, 0, 0, 0], resets: 0, dirt: 0.05,
       windshield: createWindshieldState(),
       wipers: createWiperState(),
+      noddingDog: createNoddingDogState(),
     };
   }
 
@@ -651,6 +654,12 @@ export class Game {
       }
       case 'windshieldFx': {
         this.settings.windshieldFx = value === 'on' || value === true;
+        saveSettings(this.settings); this.ui.render();
+        return;
+      }
+      case 'noddingDog': {
+        this.settings.noddingDog = value === 'on' || value === true;
+        if (!this.settings.noddingDog) resetNoddingDog(this.race.noddingDog);
         saveSettings(this.settings); this.ui.render();
         return;
       }
@@ -1204,6 +1213,12 @@ export class Game {
         this.audio.landing(Math.min(1, ev.landed / 8));
         this.emitLanding(ev.landed);
       }
+      // Dashboard nodding dog: spring-damped head driven by accelerations, bumps and impacts.
+      updateNoddingDog(race.noddingDog, FIXED_DT, {
+        gLong: v.telemetry.gLong, gLat: v.telemetry.gLat,
+        wheelCompression: v.telemetry.wheelCompression,
+        landing: ev.landed, collision: ev.collisionHard,
+      });
       if (ev.reset > 0) {
         race.resets++; this.cam.reset(); resetAutopilot(v);
         this.pendingReplayReset = true;
@@ -1944,6 +1959,8 @@ export class Game {
         travel: pose.travel,
         windshieldClip: [CARS[carId].windshield.clipZ, CARS[carId].windshield.clipY],
         wipers: this.race.wipers.angles,
+        noddingDog: this.settings.noddingDog && !this.photo.active && this.cam.mode === 'cockpit'
+          ? { nod: this.race.noddingDog.nod, tilt: this.race.noddingDog.tilt } : null,
       };
       ghost = this.ghostCar();
       lights = this.buildLights({ p: pose.p, q: pose.q }, env, night, camera.pos);
@@ -2110,6 +2127,8 @@ export class Game {
       timeOfDay: this.currentTimeOfDay(),
       gamepadRumble: this.settings.gamepadRumble, gamepadHaptics: this.input.gamepadHaptics, rumble: { strong: +this.lastRumble.strong.toFixed(3), weak: +this.lastRumble.weak.toFixed(3) },
       windshieldFx: this.settings.windshieldFx,
+      noddingDog: this.settings.noddingDog,
+      noddingDogPose: { nod: +this.race.noddingDog.nod.toFixed(3), tilt: +this.race.noddingDog.tilt.toFixed(3) },
       windshield: { dirt: +this.race.dirt.toFixed(3), impacts: this.race.windshield.impacts.map(p => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3), strength: +p.strength.toFixed(3), seed: +p.seed.toFixed(3) })) },
       weather: { rain: +wx.rain.toFixed(2), mist: +wx.mist.toFixed(2), wiper: wx.wiper },
       wipers: {

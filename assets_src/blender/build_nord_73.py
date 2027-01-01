@@ -72,6 +72,10 @@ LAMPR_MATS = [lamp_r, trim, decal_w, decal_d, chrome]
 WHEEL_MATS = [rubber, rim_m, chrome, trim, accent]
 PLATE_MATS = [decal_w, decal_d, trim]
 
+# ---- nodding dog materials + part list ----
+dog_fur, dog_cream, dog_dark, dog_collar = make_dog_materials()
+DOG_MATS = [dog_fur, dog_cream, dog_dark, dog_collar, chrome, trim]
+
 # ----------------------------------------------------------------------------
 # hull (boxy 70s coupe: long hood, short deck)
 # ----------------------------------------------------------------------------
@@ -321,6 +325,13 @@ wiper_1 = Part("wiper_1", [trim])
 wiper_1_pivot = build_cockpit_wiper(
     wiper_1, can, [(0.448, 13.65), (0.438, 12.85), (0.427, 12.05)], 0.014, 0.008, 0.006, trim)
 
+# --- nodding dog on the passenger side of the dashboard (pivoted head node)
+dog_base = Part("nodding_dog_base", DOG_MATS)
+dog_head = Part("nodding_dog_head", DOG_MATS)
+dog_base_pivot, dog_head_pivot = build_nodding_dog(
+    dog_base, dog_head, dog_fur, dog_cream, dog_dark, dog_collar, chrome, trim,
+    (-0.20, 0.265, 0.902), yaw_deg=144.0)
+
 # exhaust: single chrome pipe rear-left (x > 0), hollow tip (rear-most f = -2.100)
 rev = revolve_f(trim_p, [(0.10, 0.036), (-0.055, 0.036), (-0.055, 0.029), (0.015, 0.029),
                          (0.015, 0.004), (0.10, 0.004)], chrome, center=(0.46, -2.045, 0.272), segs=22)
@@ -535,6 +546,8 @@ objs['plate_front'] = plate_front.finalize(smooth_angle=30.0)
 objs['plate_rear'] = plate_rear.finalize(smooth_angle=30.0)
 objs['wiper_0'] = wiper_0.finalize(smooth_angle=36.0, location=wiper_0_pivot)
 objs['wiper_1'] = wiper_1.finalize(smooth_angle=36.0, location=wiper_1_pivot)
+objs['nodding_dog_base'] = dog_base.finalize(smooth_angle=50.0, location=dog_base_pivot)
+objs['nodding_dog_head'] = dog_head.finalize(smooth_angle=50.0, location=dog_head_pivot)
 
 # ----------------------------------------------------------------------------
 # wheels: minilite-style 8-spoke
@@ -557,7 +570,7 @@ for wname, (wx, wf, wz) in wheel_locs.items():
     objs[wname] = wp.finalize(smooth_angle=38.0, location=(wx, wf, wz))
 
 ORDER = ['body', 'glass', 'trim', 'interior', 'steering_wheel', 'lamp_front', 'lamp_rear',
-         'plate_front', 'plate_rear', 'wiper_0', 'wiper_1', 'wheel_FL', 'wheel_FR', 'wheel_RL', 'wheel_RR']
+         'plate_front', 'plate_rear', 'wiper_0', 'wiper_1', 'nodding_dog_base', 'nodding_dog_head', 'wheel_FL', 'wheel_FR', 'wheel_RL', 'wheel_RR']
 total, per = scene_stats()
 print("TRIS total:", total)
 for k in ORDER:

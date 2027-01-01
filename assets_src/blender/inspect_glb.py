@@ -10,9 +10,11 @@ import struct
 import sys
 
 REQUIRED_NODES = ["body", "glass", "trim", "interior", "steering_wheel", "lamp_front",
-                  "lamp_rear", "wiper_0", "wiper_1", "wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"]
+                  "lamp_rear", "wiper_0", "wiper_1", "nodding_dog_base", "nodding_dog_head",
+                  "wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"]
 REQUIRED_MATS = ["paint_primary", "paint_secondary", "glass", "trim", "chrome", "rim",
-                 "rubber", "lamp_front", "lamp_rear", "interior", "decal_white", "decal_dark"]
+                 "rubber", "lamp_front", "lamp_rear", "interior", "decal_white", "decal_dark",
+                 "dog_fur", "dog_cream", "dog_dark", "dog_collar"]
 # Cabin aperture in model space (x half-width, z front/rear): the exported hull must be open
 # here (no upward-facing exterior paint across the cabin) so first-person view needs no runtime cut.
 CABIN_APERTURE = {
@@ -188,6 +190,33 @@ def inspect(path, verbose=True):
                 problems.append("%s pivot not on lower front windscreen: %s" % (wn, n['translation']))
             if max(abs(v) for v in n['lmin'] + n['lmax']) > 1.0:
                 problems.append(wn + " mesh not pivot-local")
+    # nodding dog: two pivot-local nodes on the passenger side of the dashboard;
+    # the head pivot sits on the neck above the base pivot so the runtime can tilt it.
+    for dn in ('nodding_dog_base', 'nodding_dog_head'):
+        if dn in nd:
+            n = nd[dn]
+            if any(abs(a - b) > 1e-4 for a, b in zip(n['rotation'], [0, 0, 0, 1])):
+                problems.append(dn + " has rotation")
+            if any(abs(a - 1.0) > 1e-4 for a in n['scale']):
+                problems.append(dn + " has scale")
+            if max(abs(v) for v in n['lmin'] + n['lmax']) > 0.5:
+                problems.append(dn + " mesh not pivot-local")
+            t = n['translation']
+            if dn == 'nodding_dog_base' and not (0.85 < t[1] < 0.99 and 0.15 < t[2] < 0.75 and -0.55 < t[0] < -0.10):
+                problems.append("%s pivot not on the passenger-side dashboard: %s" % (dn, t))
+    if 'nodding_dog_base' in nd and 'nodding_dog_head' in nd:
+        tb = nd['nodding_dog_base']['translation']
+        th = nd['nodding_dog_head']['translation']
+        if not (0.07 < th[1] - tb[1] < 0.14):
+            problems.append("nodding_dog_head pivot not above base: %s vs %s" % (th, tb))
+        if abs(th[0] - tb[0]) > 0.02 or abs(th[2] - tb[2]) > 0.02:
+            problems.append("nodding_dog_head pivot off the neck axis: %s vs %s" % (th, tb))
+        dmax = max(nd[dn]['max'][1] for dn in ('nodding_dog_base', 'nodding_dog_head'))
+        dmin = min(nd[dn]['min'][1] for dn in ('nodding_dog_base', 'nodding_dog_head'))
+        if dmin < tb[1] - 0.01:
+            problems.append("nodding dog sinks below its dashboard mount (%.4f vs %.4f)" % (dmin, tb[1]))
+        if dmax > 1.16:
+            problems.append("nodding dog top %.4f too tall for the cabin" % dmax)
     # steering wheel origin at its own centre: bounds centred around origin
     if 'steering_wheel' in nd:
         n = nd['steering_wheel']
@@ -336,6 +365,14 @@ def build_car_entry(report, glb_path):
         'wheelCenters': centers,
         'wheelTriangles': {w: nd[w]['tris'] for w in wc},
         'steeringWheelCenter': [r4(v) for v in sw_world],
+        'noddingDog': ({
+            'basePivot': [r4(v) for v in nd['nodding_dog_base']['translation']],
+            'headPivot': [r4(v) for v in nd['nodding_dog_head']['translation']],
+            'bbox': {
+                'min': [r4(min(nd[dn]['min'][k] for dn in ('nodding_dog_base', 'nodding_dog_head'))) for k in range(3)],
+                'max': [r4(max(nd[dn]['max'][k] for dn in ('nodding_dog_base', 'nodding_dog_head'))) for k in range(3)],
+            },
+        } if 'nodding_dog_base' in nd and 'nodding_dog_head' in nd else {}),
         'nodes': list(nd.keys()),
         'nodeTriangles': {k: nd[k]['tris'] for k in nd},
         'materials': report['materials'],

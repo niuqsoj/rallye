@@ -80,6 +80,8 @@ export interface RenderCar {
   windshieldClip?: [number, number];
   /** Signed wiper angles in radians (wiper_0 driver +X, wiper_1 passenger -X); omitted = parked. */
   wipers?: [number, number];
+  /** Cockpit nodding dog pose (radians: + nod tips forward, + tilt tips to the car's right); null/omitted hides it. */
+  noddingDog?: { nod: number; tilt: number } | null;
 }
 
 export interface RenderFrame {
@@ -1057,6 +1059,10 @@ export class Renderer {
     for (const gp of gpu.parts) {
       const part = gp.part;
       const mat = part.material;
+      // The dashboard nodding dog exists only inside the player's cockpit view
+      // (never on ghosts, exterior cameras, Photo Mode, recap or menus).
+      const isDog = part.role === 'dogBase' || part.role === 'dogHead';
+      if (isDog && (ghost || !cockpit || !car.noddingDog)) continue;
       let modelM = carWorld;
       if (part.role === 'wheel') {
         const w = car.wheels[part.wheelIndex] ?? { steer: 0, spin: 0 };
@@ -1080,6 +1086,14 @@ export class Renderer {
         const ang = car.wipers?.[part.wiperIndex] ?? 0;
         const axis = g?.axis ?? [0, 0, 1];
         const q = quatFromAxisAngle(axis, ang);
+        modelM = m4mul(carWorld, m4fromRT(q, part.pivot));
+      } else if (part.role === 'dogBase') {
+        // Plush body/magnet/spring: mesh is pivot-local around the dashboard mount.
+        modelM = m4mul(carWorld, m4fromRT([0, 0, 0, 1], part.pivot));
+      } else if (part.role === 'dogHead') {
+        // Spring-mounted head: mesh is pivot-local around the neck; nod about +X, tilt about +Z.
+        const d = car.noddingDog!;
+        const q = quatMul(quatFromAxisAngle([0, 0, 1], d.tilt), quatFromAxisAngle([1, 0, 0], d.nod));
         modelM = m4mul(carWorld, m4fromRT(q, part.pivot));
       }
       if (ghost) {
@@ -1108,6 +1122,7 @@ export class Renderer {
         case 'chrome': dirtResp = 0.35; rough = Math.min(mat.roughness, 0.2); metal = 0.95; break;
         case 'interior': dirtResp = 0.08; rough = Math.max(0.7, mat.roughness); metal = 0.0; break;
         case 'decal': dirtResp = 0.55; rough = 0.55; metal = 0.0; break;
+        case 'plush': dirtResp = 0.05; rough = Math.max(0.9, mat.roughness); metal = 0.0; break;
         default: dirtResp = 0.45; break;
       }
       // Cockpit (first-person) mode for the player's car:
@@ -1127,7 +1142,8 @@ export class Renderer {
         }
         if (part.cabin) {
           const lift = mat.kind === 'chrome' ? 1.05 : mat.kind === 'decal' ? 1.4 : mat.kind === 'trim' ? 1.2
-            : mat.kind === 'interior' ? 1.25 : mat.kind === 'secondary' ? 0.85 : 1.0;
+            : mat.kind === 'interior' ? 1.25 : mat.kind === 'plush' ? 1.18
+            : mat.kind === 'secondary' ? 0.85 : 1.0;
           col = [Math.min(1, col[0] * lift + 0.012), Math.min(1, col[1] * lift + 0.012), Math.min(1, col[2] * lift + 0.015)];
           // Matte cabin plastics: kill glossy ambient sheen from the fill light, keep trim chrome bright.
           if (mat.kind === 'chrome') rough = Math.max(rough, 0.3);
@@ -1135,6 +1151,7 @@ export class Renderer {
           else if (mat.kind === 'interior') { rough = Math.max(rough, 0.85); metal = 0; }
           else if (mat.kind === 'decal') { rough = Math.max(rough, 0.68); metal = 0; }
           else if (mat.kind === 'secondary') rough = Math.max(rough, 0.5);
+          else if (mat.kind === 'plush') { rough = Math.max(rough, 0.9); metal = 0; }
           dirtResp = Math.min(dirtResp, 0.12);
         }
       }

@@ -1478,6 +1478,8 @@ export class GameUI {
             <small class="set-note">${esc(t('settings.stageRecapNote'))}</small>
             <div class="set-row"><span class="set-label">${esc(t('settings.windshieldFx'))}</span><button id="set-windshieldFx" class="switch ${s.windshieldFx ? 'on' : ''}" data-setting="windshieldFx" data-value="${s.windshieldFx ? 'off' : 'on'}" role="switch" aria-checked="${s.windshieldFx}" aria-label="${esc(t('settings.windshieldFx'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.windshieldFxNote'))}</small>
+            <div class="set-row"><span class="set-label">${esc(t('settings.noddingDog'))}</span><button id="set-noddingDog" class="switch ${s.noddingDog ? 'on' : ''}" data-setting="noddingDog" data-value="${s.noddingDog ? 'off' : 'on'}" role="switch" aria-checked="${s.noddingDog}" aria-label="${esc(t('settings.noddingDog'))}"><i></i></button></div>
+            <small class="set-note">${esc(t('settings.noddingDogNote'))}</small>
             <div class="set-row"><span class="set-label">${esc(t('settings.gamepadRumble'))}</span><button id="set-gamepadRumble" class="switch ${s.gamepadRumble ? 'on' : ''}" data-setting="gamepadRumble" data-value="${s.gamepadRumble ? 'off' : 'on'}" role="switch" aria-checked="${s.gamepadRumble}" aria-label="${esc(t('settings.gamepadRumble'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.gamepadRumbleNote'))}</small>
             <small class="set-note">${esc(t('settings.assists'))}</small>

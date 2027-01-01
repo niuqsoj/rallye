@@ -16,6 +16,8 @@ export interface Settings {
   gamepadRumble: boolean;
   /** Cockpit windscreen dust, spray and collision cracks. */
   windshieldFx: boolean;
+  /** Plush nodding dog on the dashboard in cockpit view (spring-animated). */
+  noddingDog: boolean;
   /** Automatic 15–20 s TV-style recap after finishing a run. */
   stageRecap: boolean;
   /** Per stage|car rival choice: 'best' (default) or a saved ghost run id. */
@@ -30,7 +32,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   lang: 'auto', quality: 'high', dynamicRes: true, fov: 62, shake: 1.0,
   transmission: 'auto', camera: 'chase', ghost: true, gamepadRumble: true, windshieldFx: true,
-  stageRecap: true, ghostSelection: {},
+  noddingDog: true, stageRecap: true, ghostSelection: {},
   timeOfDay: { alpine: 'day', forest: 'day', snow: 'day' },
   volumeMaster: 0.8, volumeSfx: 0.85, volumeMusic: 0.42,
 };
@@ -67,6 +69,7 @@ export function loadSettings(): { settings: Settings; existed: boolean } {
         ...DEFAULT_SETTINGS, ...parsed, timeOfDay, ghostSelection,
         gamepadRumble: parsed.gamepadRumble !== false,
         windshieldFx: parsed.windshieldFx !== false,
+        noddingDog: parsed.noddingDog !== false,
         stageRecap: parsed.stageRecap !== false,
       },
       existed: true,
