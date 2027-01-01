@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { STAGES, STAGE_ORDER } from '../src/config';
 import { Track } from '../src/track';
-import { generateWorld, makeCrowdMesh, CROWD_PHOTOGRAPHER_POSE, NIGHT_CROWD_ZONE, ROAD_COLS } from '../src/world';
+import { generateWorld, makeCrowdMesh, CROWD_PHOTOGRAPHER_POSE, NIGHT_CROWD_ZONE, ROAD_COLS, ROAD_SUBDIV } from '../src/world';
 import { makeTerrainLayers } from '../src/gpu/textures';
 
 describe('track + world generation', () => {
@@ -28,9 +28,23 @@ describe('track + world generation', () => {
       expect(tr.samples.length).toBeGreaterThan(3000);
       expect(w.terrain.vertices.length).toBeGreaterThan(100000);
       // High-resolution cliff heightfield: fine grid, plenty of steep rock cells,
-      // and road-centre terrain heights still match the road shelf.
+      // and road-centre terrain heights still match the road shelf. Alpine appends
+      // the tunnel's rocky overburden mesh to the terrain vertex buffer.
       expect(tr.cols).toBeGreaterThanOrEqual(380);
-      expect(w.terrain.vertices.length / 8).toBe(tr.cols * tr.rows);
+      expect(w.terrain.vertices.length / 8).toBeGreaterThanOrEqual(tr.cols * tr.rows);
+      if (id === 'alpine') {
+        expect(tr.tunnel).not.toBeNull();
+        expect(w.terrain.vertices.length / 8).toBeGreaterThan(tr.cols * tr.rows);
+        const tun = tr.tunnel!;
+        expect(tun.endS - tun.startS).toBeGreaterThan(120);
+        expect(tun.points.length).toBe(4);
+        expect(tun.lamps.length).toBeGreaterThanOrEqual(5);
+        expect(tr.barriers.some(b => b.tunnel && b.side === -1 && b.startS <= tun.startS && b.endS >= tun.endS)).toBe(true);
+        expect(tr.barriers.some(b => b.tunnel && b.side === 1 && b.startS <= tun.startS && b.endS >= tun.endS)).toBe(true);
+      } else {
+        expect(tr.tunnel).toBeNull();
+        expect(w.terrain.vertices.length / 8).toBe(tr.cols * tr.rows);
+      }
       let steepCells = 0, maxRoadErr = 0;
       for (let iz = 1; iz < tr.rows - 1; iz++) {
         for (let ix = 1; ix < tr.cols - 1; ix++) {
@@ -72,21 +86,33 @@ describe('track + world generation', () => {
       }
       // Road borders: outer shoulder width wanders irregularly on both sides and
       // dips under the terrain to break the mesh frontier, while the road core
-      // stays on the exact banked physics plane.
+      // matches the banked physics plane + deterministic surface bumps at the
+      // 0.5 m mesh resolution (deeper rows interpolate the same frame as locate).
       const C = ROAD_COLS.length;
       const rv = w.road.vertices;
-      expect(rv.length / 8).toBe(tr.samples.length * C);
+      const roadRows = (tr.samples.length - 1) * ROAD_SUBDIV + 1;
+      expect(rv.length / 8).toBe(roadRows * C);
       let maxDevLeft = 0, maxDevRight = 0, minEdge = Infinity, maxEdge = -Infinity;
-      let belowTerrain = 0, edgeCount = 0;
-      for (let i = 0; i < tr.samples.length; i++) {
-        const sm = tr.samples[i];
-        const row = i * C * 8;
-        const xL = rv[row], yL = rv[row + 1], zL = rv[row + 2];
-        const oR = row + (C - 1) * 8;
+      let belowTerrain = 0, edgeCount = 0, maxBump = 0;
+      for (let row = 0; row < roadRows; row++) {
+        const fi = row / ROAD_SUBDIV;
+        const i0 = Math.min(tr.samples.length - 2, Math.floor(fi));
+        const fr = fi - i0;
+        const a = tr.samples[i0], b = tr.samples[i0 + 1];
+        const s = a.s + (b.s - a.s) * fr;
+        const cy = a.y + (b.y - a.y) * fr;
+        let rx = a.rx + (b.rx - a.rx) * fr, rz = a.rz + (b.rz - a.rz) * fr;
+        const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+        const hw = a.halfWidth + (b.halfWidth - a.halfWidth) * fr;
+        const bank = a.bank + (b.bank - a.bank) * fr;
+        const rowOff = row * C * 8;
+        const xL = rv[rowOff], yL = rv[rowOff + 1], zL = rv[rowOff + 2];
+        const oR = rowOff + (C - 1) * 8;
         const xR = rv[oR], yR = rv[oR + 1], zR = rv[oR + 2];
-        const latL = (xL - sm.x) * sm.rx + (zL - sm.z) * sm.rz;
-        const latR = (xR - sm.x) * sm.rx + (zR - sm.z) * sm.rz;
-        const nominal = 2.35 * sm.halfWidth;
+        const cx = a.x + (b.x - a.x) * fr, cz = a.z + (b.z - a.z) * fr;
+        const latL = (xL - cx) * rx + (zL - cz) * rz;
+        const latR = (xR - cx) * rx + (zR - cz) * rz;
+        const nominal = 2.35 * hw;
         maxDevLeft = Math.max(maxDevLeft, Math.abs(Math.abs(latL) - nominal));
         maxDevRight = Math.max(maxDevRight, Math.abs(latR - nominal));
         minEdge = Math.min(minEdge, latL, -latR);
@@ -94,16 +120,21 @@ describe('track + world generation', () => {
         edgeCount += 2;
         if (yL < tr.heightAt(xL, zL) - 0.01) belowTerrain++;
         if (yR < tr.heightAt(xR, zR) - 0.01) belowTerrain++;
-        // Core road columns at |cf| = 1 and center must match the road plane.
+        // Core road columns at |cf| = 1 and center match the banked plane + bump field.
         for (const cIdx of [4, 7, 10]) {
-          const off = row + cIdx * 8;
+          const off = rowOff + cIdx * 8;
           const cf = ROAD_COLS[cIdx];
-          const expLat = cf * sm.halfWidth;
-          const expX = sm.x + sm.rx * expLat, expZ = sm.z + sm.rz * expLat;
+          const expLat = cf * hw;
+          const expX = cx + rx * expLat, expZ = cz + rz * expLat;
           expect(Math.hypot(rv[off] - expX, rv[off + 2] - expZ)).toBeLessThan(1e-3);
-          expect(Math.abs(rv[off + 1] - (sm.y + expLat * Math.tan(sm.bank)))).toBeLessThan(1e-3);
+          expect(Math.abs(rv[off + 1] - (cy + expLat * Math.tan(bank) + tr.roadBump(s, expLat, hw)))).toBeLessThan(1e-3);
         }
+        for (const cf of [0, -0.5, 0.5]) maxBump = Math.max(maxBump, Math.abs(tr.roadBump(s, cf * hw, hw)));
       }
+      // Each stage has noticeable deterministic bumps away from the start line.
+      expect(maxBump).toBeGreaterThan(0.008);
+      expect(tr.roadBump(tr.startS + 100, 0, tr.samples[Math.round(tr.startS + 100)].halfWidth))
+        .toBe(tr.roadBump(tr.startS + 100, 0, tr.samples[Math.round(tr.startS + 100)].halfWidth));
       expect(maxDevLeft).toBeGreaterThan(0.3);
       expect(maxDevRight).toBeGreaterThan(0.3);
       expect(maxEdge - minEdge).toBeGreaterThan(0.5);

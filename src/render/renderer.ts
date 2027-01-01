@@ -12,6 +12,7 @@ import {
 import { buildMirrorCamera, type CameraState } from './camera';
 import type { ParticleSystem } from './particles';
 import type { WindshieldImpact } from '../windshield';
+import { SKID_MAX_SEGMENTS, SKID_FLOATS_PER_VERTEX } from '../skidmarks';
 
 import commonWgsl from './shaders/common.wgsl?raw';
 import skyWgsl from './shaders/sky.wgsl?raw';
@@ -27,10 +28,12 @@ import carWgsl from './shaders/car.wgsl?raw';
 import mirrorWgsl from './shaders/mirror.wgsl?raw';
 import carShadowWgsl from './shaders/car_shadow.wgsl?raw';
 import particleWgsl from './shaders/particle.wgsl?raw';
+import skidWgsl from './shaders/skid.wgsl?raw';
 import weatherWgsl from './shaders/weather.wgsl?raw';
 import ssrWgsl from './shaders/ssr.wgsl?raw';
 import bloomWgsl from './shaders/bloom.wgsl?raw';
 import compositeWgsl from './shaders/composite.wgsl?raw';
+import photoWgsl from './shaders/photo.wgsl?raw';
 import finalizeWgsl from './shaders/finalize.wgsl?raw';
 import shadowCommonWgsl from './shaders/shadow_common.wgsl?raw';
 
@@ -41,6 +44,27 @@ export interface RenderLight {
   intensity: number;
   dir: V3;
   type: 0 | 1 | 2;
+}
+
+/** Photo-only post parameters (depth of field, synthetic panning, exposure, filter). */
+export interface PhotoRender {
+  /** Exposure compensation in stops. */
+  exposureEv: number;
+  /** Index into PHOTO_FILTERS. */
+  filter: number;
+  dof: boolean;
+  focusDist: number;
+  dofStrength: number;
+  /** Shutter duration in seconds (0 = no panning blur). */
+  shutter: number;
+  /** Subject speed captured at pause, m/s. */
+  speed: number;
+  /** Unit world-space travel direction captured at pause. */
+  motion: V3;
+  /** Camera-to-subject distance (m) used by focus/panning blur. */
+  subjectDist: number;
+  /** Car is hidden for this shot: skip spray/dust particles emitted around it. */
+  hideCar?: boolean;
 }
 
 export interface RenderCar {
@@ -97,6 +121,12 @@ export interface RenderFrame {
   wipers?: { angles: [number, number]; maxSweeps: [number, number]; rain: number; wipeAge: number } | null;
   /** True when the stage is running at night (drives particle/weather/sky night grading). */
   night?: boolean;
+  /** Enclosed tunnel interior mask (Alpine): 4 centreline points + interior radius. */
+  tunnel?: { points: [V3, V3, V3, V3]; radius: number; startS: number; endS: number } | null;
+  /** Active tyre-mark ribbon vertices (ring buffer state from src/skidmarks.ts). */
+  skid?: { data: Float32Array; count: number } | null;
+  /** Photo Mode resolve parameters; absent while racing/menus use the normal composite. */
+  photo?: PhotoRender | null;
 }
 
 export interface RendererInfo {
@@ -221,6 +251,9 @@ export class Renderer {
   private slotCount = 0;
   private particleBuffer!: GPUBuffer;
   private particleData = new Float32Array(1400 * 8);
+  private skidBuffer!: GPUBuffer;
+  private skidIndexBuffer!: GPUBuffer;
+  private skidCount = 0;
   private fxaaBuffer!: GPUBuffer;
   private identity = m4identity();
 
@@ -233,6 +266,7 @@ export class Renderer {
   private ssrLayout!: GPUBindGroupLayout;
   private postTexLayout!: GPUBindGroupLayout;
   private compositeLayout!: GPUBindGroupLayout;
+  private photoLayout!: GPUBindGroupLayout;
   private finalizeLayout!: GPUBindGroupLayout;
 
   // bind groups
@@ -263,12 +297,14 @@ export class Renderer {
   private pCarGhost!: GPURenderPipeline;
   private pMirror!: GPURenderPipeline;
   private pParticle!: GPURenderPipeline;
+  private pSkid!: GPURenderPipeline;
   private pWeather!: GPURenderPipeline;
   private pSsr!: GPURenderPipeline;
   private pBloomExtract!: GPURenderPipeline;
   private pBloomDown!: GPURenderPipeline;
   private pBloomUp!: GPURenderPipeline;
   private pComposite!: GPURenderPipeline;
+  private pPhoto!: GPURenderPipeline;
   private pFinalize!: GPURenderPipeline;
 
   // textures / targets
@@ -292,6 +328,9 @@ export class Renderer {
   private bgBloomDown: GPUBindGroup[] = [];
   private bgBloomUp: GPUBindGroup[] = [];
   private bgComposite: [GPUBindGroup | null, GPUBindGroup | null] = [null, null];
+  private bgPhoto: [GPUBindGroup | null, GPUBindGroup | null] = [null, null];
+  private photoBuffer!: GPUBuffer;
+  private photoData = new Float32Array(12);
   private bgFinalize: GPUBindGroup | null = null;
 
   private bgMirrorTex!: GPUBindGroup;
@@ -358,7 +397,21 @@ export class Renderer {
     this.mirrorFrameBuffer = device.createBuffer({ label: 'mirror-uniforms', size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.objectBuffer = device.createBuffer({ label: 'object-uniforms', size: MAX_SLOTS * SLOT_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.particleBuffer = device.createBuffer({ label: 'particle-instances', size: this.particleData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    this.skidBuffer = device.createBuffer({
+      label: 'skid-vertices',
+      size: SKID_MAX_SEGMENTS * 4 * SKID_FLOATS_PER_VERTEX * 4,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    const skidIndices = new Uint32Array(SKID_MAX_SEGMENTS * 6);
+    for (let i = 0; i < SKID_MAX_SEGMENTS; i++) {
+      const b = i * 4, o = i * 6;
+      skidIndices[o] = b; skidIndices[o + 1] = b + 1; skidIndices[o + 2] = b + 2;
+      skidIndices[o + 3] = b; skidIndices[o + 4] = b + 2; skidIndices[o + 5] = b + 3;
+    }
+    this.skidIndexBuffer = device.createBuffer({ label: 'skid-indices', size: skidIndices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(this.skidIndexBuffer, 0, skidIndices as any);
     this.fxaaBuffer = device.createBuffer({ label: 'fxaa-params', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.photoBuffer = device.createBuffer({ label: 'photo-params', size: this.photoData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
     // ---- bind group layouts ----
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
@@ -429,6 +482,16 @@ export class Renderer {
         { binding: 2, visibility: FR, sampler: { type: 'filtering' } },
       ],
     });
+    this.photoLayout = device.createBindGroupLayout({
+      label: 'photo-layout',
+      entries: [
+        { binding: 0, visibility: FR, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 1, visibility: FR, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: FR, texture: { sampleType: 'depth', viewDimension: '2d' } },
+        { binding: 3, visibility: FR, sampler: { type: 'filtering' } },
+        { binding: 4, visibility: FR, buffer: { type: 'uniform', minBindingSize: 48 } },
+      ],
+    });
     this.finalizeLayout = device.createBindGroupLayout({
       label: 'finalize-layout',
       entries: [
@@ -449,8 +512,8 @@ export class Renderer {
     };
     add('sky', skyWgsl); add('terrain', terrainWgsl); add('road', roadWgsl); add('mesh_pbr', meshPbrWgsl);
     add('prop', propWgsl); add('crowd', crowdWgsl); add('flash', flashWgsl);
-    add('car', carWgsl); add('mirror', mirrorWgsl); add('particle', particleWgsl); add('weather', weatherWgsl);
-    add('composite', compositeWgsl); add('finalize', finalizeWgsl);
+    add('car', carWgsl); add('mirror', mirrorWgsl); add('particle', particleWgsl); add('skid', skidWgsl); add('weather', weatherWgsl);
+    add('composite', compositeWgsl); add('photo', photoWgsl); add('finalize', finalizeWgsl);
     add('shadow', shadowWgsl, shadowCommonWgsl); add('prop_shadow', propShadowWgsl, shadowCommonWgsl); add('car_shadow', carShadowWgsl, shadowCommonWgsl);
     // SSR and bloom need the full common helpers too.
     add('ssr', ssrWgsl); add('bloom', bloomWgsl);
@@ -508,6 +571,13 @@ export class Renderer {
     const layoutFlash: GPUVertexBufferLayout = {
       arrayStride: 16, stepMode: 'instance', attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x4' },
+      ],
+    };
+    const layoutSkid: GPUVertexBufferLayout = {
+      arrayStride: 32, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x4' },
+        { shaderLocation: 2, offset: 28, format: 'float32' },
       ],
     };
     const pl = (b: GPUBindGroupLayout[]) => device.createPipelineLayout({ bindGroupLayouts: b });
@@ -648,6 +718,12 @@ export class Renderer {
       fragment: { module: modules.particle, entryPoint: 'fs', targets: colorTransparent(premulBlend) },
       primitive: cullNone, depthStencil: depthTransparent,
     });
+    this.pSkid = make({
+      label: 'skid-marks', layout: pl([this.b0Layout]),
+      vertex: { module: modules.skid, entryPoint: 'vs', buffers: [layoutSkid] },
+      fragment: { module: modules.skid, entryPoint: 'fs', targets: colorTransparent(premulBlend) },
+      primitive: cullNone, depthStencil: depthTransparent,
+    });
     this.pWeather = make({
       label: 'weather', layout: objLayouts,
       vertex: { module: modules.weather, entryPoint: 'vs' },
@@ -685,6 +761,12 @@ export class Renderer {
       label: 'composite', layout: pl([this.b0Layout, this.compositeLayout]),
       vertex: { module: modules.composite, entryPoint: 'vs' },
       fragment: { module: modules.composite, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
+      primitive: cullNone,
+    });
+    this.pPhoto = make({
+      label: 'photo', layout: pl([this.b0Layout, this.photoLayout]),
+      vertex: { module: modules.photo, entryPoint: 'vs' },
+      fragment: { module: modules.photo, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       primitive: cullNone,
     });
     this.pFinalize = make({
@@ -920,6 +1002,17 @@ export class Renderer {
       entries: [{ binding: 0, resource: view }, { binding: 1, resource: v.bloom[0] }, { binding: 2, resource: this.linearClamp }],
     });
     this.bgComposite = [compBG(v.sceneColor), compBG(v.sceneColor2)];
+    const photoBG = (view: GPUTextureView) => device.createBindGroup({
+      layout: this.photoLayout,
+      entries: [
+        { binding: 0, resource: view },
+        { binding: 1, resource: v.bloom[0] },
+        { binding: 2, resource: v.depth },
+        { binding: 3, resource: this.linearClamp },
+        { binding: 4, resource: { buffer: this.photoBuffer } },
+      ],
+    });
+    this.bgPhoto = [photoBG(v.sceneColor), photoBG(v.sceneColor2)];
     this.bgFinalize = null;
     this.targetsDirty = false;
     this.lastFrameInternal = { w, h };
@@ -1123,8 +1216,15 @@ export class Renderer {
     }
 
     // ---- particles ----
-    const pCount = frame.particles.pack(this.particleData, cam.pos);
+    const pCount = frame.photo?.hideCar ? 0 : frame.particles.pack(this.particleData, cam.pos);
     if (pCount > 0) device.queue.writeBuffer(this.particleBuffer, 0, this.particleData as any, 0, pCount * 8);
+    // ---- tyre marks ----
+    this.skidCount = 0;
+    if (frame.skid && frame.skid.count > 0) {
+      const n = Math.min(SKID_MAX_SEGMENTS, frame.skid.count);
+      device.queue.writeBuffer(this.skidBuffer, 0, frame.skid.data as any, 0, n * 4 * SKID_FLOATS_PER_VERTEX);
+      this.skidCount = n;
+    }
 
     // ---- uniforms ----
     const F = this.frameData;
@@ -1190,6 +1290,18 @@ export class Renderer {
       }
     }
     F[268] = frame.rain ?? 0; F[269] = wState?.wipeAge ?? 0; F[270] = 0; F[271] = 0;
+    // Tunnel interior mask: four centreline points in the frame tail (272..287).
+    F.fill(0, 272, 288);
+    if (frame.tunnel) {
+      for (let i = 0; i < 4; i++) {
+        const p = frame.tunnel.points[i];
+        F[272 + i * 4] = p[0]; F[272 + i * 4 + 1] = p[1]; F[272 + i * 4 + 2] = p[2];
+      }
+      F[275] = frame.tunnel.startS; F[279] = frame.tunnel.endS;
+      F[283] = frame.tunnel.radius; F[287] = 1;
+    } else {
+      F[283] = 1; F[287] = 0;
+    }
     device.queue.writeBuffer(this.frameBuffer, 0, F as any, 0, FRAME_FLOATS);
     if (mirrorCam) {
       // Rear-view frame: own camera matrices/size, shadows disabled (reuses the main shadow
@@ -1335,14 +1447,30 @@ export class Renderer {
       for (let i = 2; i >= 0; i--) runFS(this.views.bloom[i], this.pBloomUp, this.bgBloomUp[i], 'load');
     }
 
-    // ---- composite ----
+    // ---- composite (racing/menus) or photo resolve (Photo Mode) ----
     {
+      const photo = frame.photo ?? null;
+      if (photo) {
+        // Project the world travel direction into screen space; the shader uses
+        // it to streak the background while keeping the driven line sharp.
+        const dir = v3norm(photo.motion) as V3;
+        let px = v3dot(dir, cam.right);
+        let py = -v3dot(dir, cam.up);
+        const pl = Math.hypot(px, py);
+        if (pl < 0.04) { px = 1; py = 0; } else { px /= pl; py /= pl; }
+        const P = this.photoData;
+        P[0] = photo.exposureEv; P[1] = photo.filter; P[2] = photo.dof ? photo.dofStrength : 0; P[3] = 0;
+        P[4] = photo.focusDist; P[5] = photo.subjectDist; P[6] = px; P[7] = py;
+        P[8] = photo.shutter; P[9] = photo.speed; P[10] = 0; P[11] = 0;
+        device.queue.writeBuffer(this.photoBuffer, 0, P as any, 0, 12);
+      }
       const pass = enc.beginRenderPass({
-        label: 'composite', colorAttachments: [{ view: this.views.ldr, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        label: photo ? 'photo-resolve' : 'composite',
+        colorAttachments: [{ view: this.views.ldr, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
       });
-      pass.setPipeline(this.pComposite);
+      pass.setPipeline(photo ? this.pPhoto : this.pComposite);
       pass.setBindGroup(0, this.bg0);
-      pass.setBindGroup(1, this.bgComposite[useSSR ? 1 : 0]!);
+      pass.setBindGroup(1, photo ? this.bgPhoto[useSSR ? 1 : 0]! : this.bgComposite[useSSR ? 1 : 0]!);
       pass.draw(3);
       pass.end();
     }
@@ -1393,6 +1521,13 @@ export class Renderer {
     pass.setBindGroup(2, this.bgRoad);
     pass.setVertexBuffer(0, world.road.vb); pass.setIndexBuffer(world.road.ib, 'uint32');
     pass.drawIndexed(world.road.indexCount);
+    // tyre marks sit just above the road surface
+    if (this.skidCount > 0) {
+      pass.setPipeline(this.pSkid);
+      pass.setVertexBuffer(0, this.skidBuffer);
+      pass.setIndexBuffer(this.skidIndexBuffer, 'uint32');
+      pass.drawIndexed(this.skidCount * 6);
+    }
     // static props
     pass.setPipeline(this.pPropStatic);
     pass.setBindGroup(1, this.bgObj, [slots.props]);

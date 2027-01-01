@@ -39,6 +39,10 @@ struct Frame {
   wiperSweep0: vec4f,      // length, current signed angle (rad), max cleared sweep (rad), blade half-width
   wiperSweep1: vec4f,
   wiperState: vec4f,       // x = rain strength, y = seconds since last sweep completed
+  tunnelP0: vec4f,         // tunnel centreline point 0 xyz, w = startS
+  tunnelP1: vec4f,         // tunnel centreline point 1 xyz, w = endS
+  tunnelP2: vec4f,         // tunnel centreline point 2 xyz, w = interior mask radius
+  tunnelP3: vec4f,         // tunnel centreline point 3 xyz, w = 1 when a tunnel is present
 };
 
 struct Object {
@@ -397,6 +401,28 @@ fn dynamicLights(worldPos: vec3f, n: vec3f, viewDir: vec3f, albedo: vec3f, rough
   return sum;
 }
 
+// 1 inside the tunnel volume, 0 outside (fades near portals). Uses the four-point
+// centreline polyline packed in the frame-uniform tail; an empty span loops nothing.
+fn tunnelInterior(worldPos: vec3f) -> f32 {
+  if (frame.tunnelP3.w < 0.5) { return 0.0; }
+  let pts = array<vec3f, 4>(frame.tunnelP0.xyz, frame.tunnelP1.xyz, frame.tunnelP2.xyz, frame.tunnelP3.xyz);
+  let R = max(frame.tunnelP2.w, 0.5);
+  var bestD = 1e9;
+  var bestU = -1.0;
+  for (var i = 0; i < 3; i = i + 1) {
+    let p = pts[i];
+    let q = pts[i + 1];
+    let v = q - p;
+    let t = clamp(dot(worldPos - p, v) / max(dot(v, v), 1e-4), 0.0, 1.0);
+    let cp = p + v * t;
+    let d = length(worldPos - cp);
+    if (d < bestD) { bestD = d; bestU = (f32(i) + t) / 3.0; }
+  }
+  let along = smoothstep(0.0, 0.025, bestU) * (1.0 - smoothstep(0.975, 1.0, bestU));
+  let radial = 1.0 - smoothstep(R - 1.0, R + 0.6, bestD);
+  return along * radial;
+}
+
 // Full PBR lighting for a surface point. `ao` fakes small-scale occlusion.
 fn shadeSurface(
   worldPos: vec3f, normalIn: vec3f, albedo: vec3f, roughnessIn: f32, metallicIn: f32,
@@ -408,6 +434,9 @@ fn shadeSurface(
   let N = normalize(normalIn);
   let V = normalize(frame.camPosTime.xyz - worldPos);
   if (dot(N, V) < 0.0) { /* keep geometric normal; two-sided props may face away */ }
+  let inTunnel = tunnelInterior(worldPos);
+  let skyVis = mix(1.0, 0.055, inTunnel);
+  let sunVis = 1.0 - inTunnel * 0.985;
 
   let NdotV = max(dot(N, V), 0.001);
   let sunDir = normalize(frame.sunDirFar.xyz);
@@ -419,7 +448,7 @@ fn shadeSurface(
   let nDotL = max(dot(N, sunDir), 0.0);
   var direct = vec3f(0.0);
   if (nDotL > 0.0) {
-    let sh = sunShadow(worldPos, N);
+    let sh = sunShadow(worldPos, N) * sunVis;
     let H = normalize(V + sunDir);
     let nDotH = max(dot(N, H), 0.0);
     let D = distributionGGX(nDotH, max(rough, 0.06));
@@ -439,16 +468,16 @@ fn shadeSurface(
   }
 
   // Ambient / environment
-  let amb = ambientLight(N);
+  let amb = ambientLight(N) * skyVis;
   let diffuseAmb = alb * (1.0 - metal * 0.85) * amb * (0.72 + 0.28 * ao);
   let R = reflect(-V, N);
-  let env = envColor(R, rough);
+  let env = envColor(R, rough) * skyVis;
   let Fenv = F0 + (max(vec3f(1.0 - rough), F0) - F0) * pow(1.0 - NdotV, 5.0);
   var specAmb = env * Fenv * (1.0 - rough * 0.72) * (0.55 + 0.45 * ao);
   // non-metal surfaces get a weak environment term
   if (metal < 0.5) { specAmb = specAmb * mix(0.45, 1.0, metal) + env * 0.035 * (1.0 - rough) * ao; }
   if (clearcoat > 0.01) {
-    let ec = envColor(R, 0.07);
+    let ec = envColor(R, 0.07) * skyVis;
     let Fcc = fresnelSchlick(NdotV, vec3f(0.04));
     specAmb = specAmb + ec * Fcc * clearcoat * 0.9 * ao;
   }

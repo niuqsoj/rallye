@@ -5,6 +5,15 @@ import type { ResultsData } from './results';
 import type { Track } from './track';
 import type { CarTelemetry } from './types';
 import { weatherProfile } from './wipers';
+import {
+  PHOTO_FILTERS, PHOTO_SHUTTERS, PHOTO_EXPOSURE_MIN, PHOTO_EXPOSURE_MAX, PHOTO_EXPOSURE_STEP,
+  PHOTO_FOCUS_MIN, PHOTO_FOCUS_MAX, shutterLabel,
+} from './photo';
+import {
+  pickNavTarget, createRepeatState, updateRepeat, stepRange, cycleIndex, dirFromVector,
+  type NavDir, type RepeatState, type NavRect,
+} from './gamepadNav';
+import { MAX_GALLERY_SHOTS, type GalleryMeta } from './storage';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const colorCss = (c: [number, number, number]) => `rgb(${Math.round(Math.pow(Math.max(0, c[0]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[1]), 1 / 2.2) * 255)}, ${Math.round(Math.pow(Math.max(0, c[2]), 1 / 2.2) * 255)})`;
@@ -40,6 +49,12 @@ export class GameUI {
   private photoUi: HTMLElement | null = null;
   private recapRefs: { clock: HTMLElement; fill: HTMLElement; clip: HTMLElement; count: HTMLElement } | null = null;
   private lastRecapText: Record<string, string> = {};
+  private photoTab: 'light' | 'lens' | 'scene' = 'light';
+  private padMode = false;
+  private padRepeat: RepeatState = createRepeatState();
+  private padScopeKey = '';
+  private padNeedNeutral = false;
+  private lastPadHintKey = '';
 
   constructor(game: Game) {
     this.game = game;
@@ -48,6 +63,8 @@ export class GameUI {
     this.root.addEventListener('click', (e) => this.onClick(e));
     this.root.addEventListener('change', (e) => this.onForm(e));
     this.root.addEventListener('input', (e) => this.onForm(e, true));
+    window.addEventListener('pointerdown', () => this.setPadMode(false), true);
+    window.addEventListener('keydown', () => this.setPadMode(false), true);
     this.hudCache = {
       hud: $('#hud'), time: $('#hud-time'), delta: $('#hud-delta'), pct: $('#hud-pct'), fill: $('#hud-fill'), dot: $('#hud-dot'),
       splitLabel: $('#hud-split-label'), lights: $('#hud-lights'), countdown: $('#hud-countdown'), cdText: $('#hud-cd-text'),
@@ -108,8 +125,10 @@ export class GameUI {
       <div id="photo-ui" class="photo-ui hidden" tabindex="-1"></div>
       <div id="recap" class="recap-layer hidden" role="region" aria-label=""></div>
       <div id="ghost-modal" class="modal hidden"></div>
+      <div id="gallery-modal" class="modal hidden"></div>
       <div id="settings-modal" class="modal hidden"></div>
       <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+      <div id="pad-hint" class="pad-hint hidden" aria-hidden="true"></div>
       <div id="screen-error" class="screen error-screen hidden"></div>
     `;
   }
@@ -171,7 +190,7 @@ export class GameUI {
     const prevFocusSel = activeEl && this.root.contains(activeEl) ? this.focusSelector(activeEl) : '';
     const title = $('#screen-title'), garage = $('#screen-garage'), loading = $('#screen-loading');
     const results = $('#screen-results'), error = $('#screen-error'), pause = $('#pause'), photo = $('#photo-ui');
-    const recapEl = $('#recap'), ghostModal = $('#ghost-modal');
+    const recapEl = $('#recap'), ghostModal = $('#ghost-modal'), galleryModal = $('#gallery-modal');
     const hud = $('#hud');
     const recapInfo = g.getRecapInfo();
     const recapActive = !!recapInfo && g.screen === 'results';
@@ -192,24 +211,33 @@ export class GameUI {
     else if (g.screen === 'results' && g.results && !recapActive) { results.classList.remove('hidden'); this.renderResults(g.results); }
     else if (g.screen === 'error') { error.classList.remove('hidden'); this.renderError(g.errorMessage); }
     this.renderGhostDialog();
+    this.renderGallery();
     this.renderSettings();
     if (inRace && !g.photo.active) this.renderHudStructure();
 
     // Keep background content out of the tab order while a modal or the recap is active.
-    const modalId = g.settingsOpen ? 'settings-modal' : (g.ghostDialog ? 'ghost-modal' : '');
+    const modalId = g.galleryOpen ? 'gallery-modal' : (g.settingsOpen ? 'settings-modal' : (g.ghostDialog ? 'ghost-modal' : ''));
     for (const el of Array.from(this.root.children) as HTMLElement[]) {
-      if (el.id === 'toast') continue;
+      if (el.id === 'toast' || el.id === 'pad-hint') continue;
       let blocked = false;
-      if (recapActive) blocked = el.id !== 'recap';
+      if (g.galleryOpen) blocked = el.id !== 'gallery-modal';
+      else if (recapActive) blocked = el.id !== 'recap';
       else if (modalId) blocked = el.id !== modalId;
       if ((el as any).inert !== blocked) (el as any).inert = blocked;
     }
+    galleryModal.classList.toggle('hidden', !g.galleryOpen);
 
     // Preserve focus across re-renders and move it sensibly when overlays open.
     let target = this.visibleMatch(prevFocusSel);
-    const focusKey = `${g.screen}|${g.paused && !g.settingsOpen && !g.photo.active ? 'pause' : ''}|${recapActive ? 'recap' : ''}|${g.ghostDialog ? 'ghost-' + g.ghostDialog.mode : ''}|${g.settingsOpen ? 'settings' : ''}|${g.photo.active ? 'photo' : ''}`;
+    const galleryKey = g.galleryOpen ? `gallery-${g.galleryViewId ? 'view' : 'grid'}-${g.galleryConfirm ?? ''}` : '';
+    const focusKey = `${g.screen}|${g.paused && !g.settingsOpen && !g.photo.active ? 'pause' : ''}|${recapActive ? 'recap' : ''}|${g.ghostDialog ? 'ghost-' + g.ghostDialog.mode : ''}|${g.settingsOpen ? 'settings' : ''}|${g.photo.active ? 'photo-' + this.photoTab : ''}|${galleryKey}`;
     if (!target && focusKey !== this.lastFocusKey) {
-      if (recapActive) target = this.visibleMatch('.recap-skip');
+      if (g.galleryOpen) {
+        if (g.galleryConfirm) target = this.visibleMatch('.gallery-confirm [data-action="gallery-cancel-confirm"]');
+        else if (g.galleryViewId) target = this.visibleMatch('.gallery-lightbox [data-action="gallery-back"]');
+        else target = this.visibleMatch('.gallery-card .close') ?? this.visibleMatch('.gallery-grid [data-action="gallery-open"]');
+      }
+      else if (recapActive) target = this.visibleMatch('.recap-skip');
       else if (g.ghostDialog) target = this.visibleMatch('#ghost-code-input') ?? this.visibleMatch('.ghost-card .close');
       else if (g.settingsOpen) target = this.visibleMatch('.settings-card .close');
       else if (g.photo.active) target = this.visibleMatch('#photo-ui');
@@ -219,9 +247,16 @@ export class GameUI {
       else if (g.screen === 'title') target = this.visibleMatch('.title-menu .menu-card');
     }
     this.lastFocusKey = focusKey;
+    if (g.galleryOpen && g.galleryConfirm) {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !active.closest('.gallery-confirm')) {
+        target = this.visibleMatch('.gallery-confirm [data-action="gallery-cancel-confirm"]');
+      }
+    }
     if (target) {
       try { target.focus({ preventScroll: true }); } catch { target.focus(); }
     }
+    this.updatePadHint();
   }
 
   // ------------------------------------------------------------------ title
@@ -271,6 +306,11 @@ export class GameUI {
           <button class="menu-card" data-action="open-garage" data-mode="timeattack">
             <span class="menu-index">02</span>
             <div class="menu-copy"><b>${esc(t('title.timeattack'))}</b><small>${esc(t('title.timeattackDesc'))}</small></div>
+            <span class="menu-arrow">${ICONS.arrow}</span>
+          </button>
+          <button class="menu-card slim" data-action="open-gallery">
+            <span class="menu-icon">${ICONS.camera}</span>
+            <div class="menu-copy"><b>${esc(t('title.gallery'))}</b><small>${esc(t('title.galleryDesc', { n: g.gallery.length }))}</small></div>
             <span class="menu-arrow">${ICONS.arrow}</span>
           </button>
           <button class="menu-card slim" data-action="settings">
@@ -724,15 +764,14 @@ export class GameUI {
     if (this.lastHud.finishShow !== String(showFinish)) { el.finish.classList.toggle('show', showFinish); this.lastHud.finishShow = String(showFinish); }
     this.setText('finishBig', t('hud.finish').toUpperCase());
     this.setText('finishSmall', g.mode === 'championship' ? `${t('diff.' + g.selection.difficulty)} · ${t('garage.round', { n: (g.championship?.stageIndex ?? 0) + 1 })}` : t('hud.timeAttack').toUpperCase());
-    // split delta popup
-    if (race.splitPopupT > 0) {
-      race.splitPopupT -= dt;
-      if (this.lastHud.deltaText !== race.splitPopupText) { el.delta.textContent = race.splitPopupText; this.lastHud.deltaText = race.splitPopupText; }
-      const cls = `timer-delta show ${race.splitPopupCls}`;
+    // checkpoint delta: persists next to the timer until the next checkpoint
+    if (race.splitDeltaText) {
+      if (this.lastHud.deltaText !== race.splitDeltaText) { el.delta.textContent = race.splitDeltaText; this.lastHud.deltaText = race.splitDeltaText; }
+      const cls = `timer-delta show ${race.splitDeltaCls}`;
       if (this.lastHud.deltaCls !== cls) { el.delta.className = cls; this.lastHud.deltaCls = cls; }
-    } else if (this.lastHud.deltaCls !== 'timer-delta') {
-      el.delta.className = 'timer-delta';
-      this.lastHud.deltaCls = 'timer-delta';
+    } else {
+      if (this.lastHud.deltaText !== '') { el.delta.textContent = ''; this.lastHud.deltaText = ''; }
+      if (this.lastHud.deltaCls !== 'timer-delta') { el.delta.className = 'timer-delta'; this.lastHud.deltaCls = 'timer-delta'; }
     }
     // notes
     const notes = g.track.upcomingNotes(tel.s, 3);
@@ -768,9 +807,9 @@ export class GameUI {
     if (this.lastHud.offroad !== String(offroad)) { el.hud.classList.toggle('offroad', offroad); this.lastHud.offroad = String(offroad); }
   }
 
-  flashSplit(text: string, cls: 'good' | 'bad' | 'neutral') {
+  setSplitDelta(text: string, cls: 'good' | 'bad' | 'neutral') {
     const g = this.game;
-    g.race.splitPopupText = text; g.race.splitPopupCls = cls; g.race.splitPopupT = 3.2;
+    g.race.splitDeltaText = text; g.race.splitDeltaCls = cls;
     this.lastHud.deltaText = '';
     this.lastHud.deltaCls = '';
   }
@@ -798,24 +837,108 @@ export class GameUI {
   }
 
   // ------------------------------------------------------------------ photo
+  private photoClock(hour: number): string {
+    const h = ((hour % 24) + 24) % 24;
+    const hh = Math.floor(h);
+    const mm = Math.round((h - hh) * 60) % 60;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+
+  private photoEv(ev: number): string {
+    return `${ev >= 0 ? '+' : '−'}${Math.abs(ev).toFixed(2)} EV`;
+  }
+
+  private photoFilterLabel(index: number): string {
+    const id = PHOTO_FILTERS[index] ?? 'none';
+    return t('photo.filters.' + id);
+  }
+
+  private photoMetaText(): string {
+    const g = this.game, l = g.photo.look;
+    return `${Math.round(g.photo.fovDeg)}° · ${this.photoEv(l.exposureEv)} · ${this.photoClock(l.hour)} · ${this.photoFilterLabel(l.filter)}`;
+  }
+
   private renderPhotoUI() {
     const g = this.game;
-    const el = $('#photo-ui');
+    const el = this.photoUi ?? $('#photo-ui');
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', t('a11y.photoRegion'));
     el.classList.toggle('photo-hidden', g.photo.hideUI);
+    const l = g.photo.look;
+    const tabBtn = (id: 'light' | 'lens' | 'scene') => `<button type="button" role="tab" id="photo-tab-${id}" class="photo-tab ${this.photoTab === id ? 'active' : ''}" data-photo-action="tab" data-tab="${id}" aria-selected="${this.photoTab === id}" aria-controls="photo-tab-body">${esc(t('photo.tab.' + id))}</button>`;
+    const rangeField = (id: string, label: string, min: number, max: number, step: number, value: number, out: string, attrs: string) => `
+      <div class="photo-field">
+        <div class="photo-field-head"><label for="${id}">${esc(label)}</label><output data-photo-out="${id}">${esc(out)}</output></div>
+        <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" ${attrs} />
+      </div>`;
+    const switchRow = (id: string, label: string, on: boolean, action: string) => `
+      <div class="photo-switch-row">
+        <span class="photo-switch-label">${esc(label)}</span>
+        <button type="button" id="${id}" class="switch ${on ? 'on' : ''}" data-photo-action="${action}" role="switch" aria-checked="${on}" aria-label="${esc(label)}"><i></i></button>
+      </div>`;
+
+    let body = '';
+    if (this.photoTab === 'light') {
+      const filters = PHOTO_FILTERS.map((f, i) => `<button type="button" id="photo-filter-${i}" class="photo-filter ${i === l.filter ? 'active' : ''}" data-photo-action="filter" data-value="${i}" aria-pressed="${i === l.filter}">${esc(t('photo.filters.' + f))}</button>`).join('');
+      body = `
+        ${rangeField('photo-exposure', t('photo.exposure'), PHOTO_EXPOSURE_MIN, PHOTO_EXPOSURE_MAX, PHOTO_EXPOSURE_STEP, +l.exposureEv.toFixed(2), this.photoEv(l.exposureEv), 'data-photo-setting="exposureEv"')}
+        ${rangeField('photo-hour', t('photo.time'), 0, 23.75, 0.25, l.hour, this.photoClock(l.hour), 'data-photo-setting="hour"')}
+        <div class="photo-field">
+          <div class="photo-field-head"><span>${esc(t('photo.filter'))}</span></div>
+          <div class="photo-filters" role="group" aria-label="${esc(t('photo.filter'))}">${filters}</div>
+        </div>`;
+    } else if (this.photoTab === 'lens') {
+      const shutterOpts = PHOTO_SHUTTERS.map(s => `<option value="${s}" ${Math.abs(s - l.shutter) < 1e-6 ? 'selected' : ''}>${esc(s === 0 ? t('photo.shutterOff') : shutterLabel(s))}</option>`).join('');
+      const parked = g.photo.motionSpeed < 0.2;
+      body = `
+        ${rangeField('photo-fov', t('photo.fov'), 22, 100, 1, Math.round(g.photo.fovDeg), `${Math.round(g.photo.fovDeg)}°`, 'data-photo-fov="1"')}
+        ${switchRow('photo-dof', t('photo.dof'), l.dof, 'toggle-dof')}
+        ${rangeField('photo-focus', t('photo.focus'), PHOTO_FOCUS_MIN, PHOTO_FOCUS_MAX, 0.5, +l.dofFocus.toFixed(1), `${l.dofFocus.toFixed(1)} m`, 'data-photo-setting="dofFocus"')}
+        ${rangeField('photo-blur', t('photo.blur'), 0, 1, 0.05, l.dofStrength, `${Math.round(l.dofStrength * 100)}%`, 'data-photo-setting="dofStrength"')}
+        <button type="button" class="btn small-btn photo-wide-btn" id="photo-focus-car" data-photo-action="focus-car">${esc(t('photo.focusCar'))}</button>
+        <div class="photo-field">
+          <div class="photo-field-head"><label for="photo-shutter">${esc(t('photo.shutter'))}</label></div>
+          <select id="photo-shutter" class="photo-select" data-photo-setting="shutter">${shutterOpts}</select>
+          <small class="field-note">${esc(parked ? t('photo.shutterParked') : t('photo.shutterNote'))}</small>
+        </div>`;
+    } else {
+      body = `
+        ${switchRow('photo-hide-car', t('photo.hideCar'), l.hideCar, 'toggle-hide-car')}
+        <small class="field-note photo-note">${esc(t('photo.hideCarNote'))}</small>
+        ${switchRow('photo-hide-ui', t('photo.hideUI'), g.photo.hideUI, 'toggle-hide-ui')}
+        <button type="button" class="btn small-btn photo-wide-btn" id="photo-reset" data-photo-action="reset-photo">${esc(t('photo.reset'))}</button>`;
+    }
+
     el.innerHTML = `
       <div class="photo-top">
         <span class="photo-rec"><i></i>${esc(t('photo.title')).toUpperCase()}</span>
-        <span class="photo-meta">${esc(t('photo.fov'))} <b>${Math.round(g.photo.fovDeg)}°</b></span>
+        <span class="photo-meta">${esc(this.photoMetaText())}</span>
+      </div>
+      <div class="photo-panel-wrap">
+        <section class="photo-panel panel" aria-label="${esc(t('a11y.photoRegion'))}">
+          <div class="photo-tabs" role="tablist" aria-label="${esc(t('photo.tabsAria'))}">${tabBtn('light')}${tabBtn('lens')}${tabBtn('scene')}</div>
+          <div class="photo-tab-body" id="photo-tab-body" role="tabpanel">${body}</div>
+        </section>
       </div>
       <div class="photo-bottom panel-glass">
         <div class="photo-hints"><span>${esc(t('photo.hint1'))}</span><span>${esc(t('photo.hint2'))}</span><span>${esc(t('photo.hint3'))}</span></div>
         <div class="photo-actions">
-          <button class="btn primary" data-action="save-photo">${esc(t('photo.capture'))}</button>
-          <button class="btn" data-action="exit-photo">${esc(t('photo.back'))}</button>
+          <button type="button" class="btn primary" id="photo-save" data-action="save-photo" ${g.photo.captureBusy ? 'disabled' : ''}>${esc(t('photo.capture'))}</button>
+          <button type="button" class="btn" id="photo-gallery-btn" data-action="open-gallery">${esc(t('photo.gallery'))} <b data-gallery-count>${g.gallery.length}</b></button>
+          <button type="button" class="btn" id="photo-back-btn" data-action="exit-photo">${esc(t('photo.back'))}</button>
         </div>
       </div>`;
+  }
+
+  private switchPhotoTab(tab: 'light' | 'lens' | 'scene') {
+    if (this.photoTab === tab) return;
+    this.photoTab = tab;
+    this.game.audio.click();
+    this.renderPhotoUI();
+    this.updatePhotoUI();
+    this.updatePadHint();
+    const el = document.querySelector<HTMLElement>(`#photo-tab-${tab}`);
+    try { el?.focus({ preventScroll: true }); } catch { el?.focus(); }
   }
 
   updatePhotoUI() {
@@ -823,13 +946,330 @@ export class GameUI {
     if (!g.photo.active) return;
     const el = this.photoUi;
     if (!el || el.classList.contains('hidden')) return;
+    const l = g.photo.look;
     el.classList.toggle('photo-hidden', g.photo.hideUI);
-    const meta = $('.photo-meta b', el);
-    if (meta) meta.textContent = `${Math.round(g.photo.fovDeg)}°`;
+    const meta = $('.photo-meta', el);
+    if (meta) meta.textContent = this.photoMetaText();
+    const setRange = (id: string, value: number) => {
+      const input = document.getElementById(id) as HTMLInputElement | null;
+      if (input) { const s = String(+value.toFixed(3)); if (input.value !== s) input.value = s; }
+    };
+    const setOut = (id: string, text: string) => { const out = el.querySelector(`[data-photo-out="${id}"]`) as HTMLElement | null; if (out) out.textContent = text; };
+    setRange('photo-exposure', l.exposureEv); setOut('photo-exposure', this.photoEv(l.exposureEv));
+    setRange('photo-hour', l.hour); setOut('photo-hour', this.photoClock(l.hour));
+    setRange('photo-fov', Math.round(g.photo.fovDeg)); setOut('photo-fov', `${Math.round(g.photo.fovDeg)}°`);
+    setRange('photo-focus', l.dofFocus); setOut('photo-focus', `${l.dofFocus.toFixed(1)} m`);
+    setRange('photo-blur', l.dofStrength); setOut('photo-blur', `${Math.round(l.dofStrength * 100)}%`);
+    for (const b of Array.from(el.querySelectorAll<HTMLButtonElement>('[data-photo-action="filter"]'))) {
+      const on = Number(b.dataset.value) === l.filter;
+      b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on));
+    }
+    const setSwitch = (id: string, on: boolean) => { const b = document.getElementById(id); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); } };
+    setSwitch('photo-dof', l.dof); setSwitch('photo-hide-car', l.hideCar); setSwitch('photo-hide-ui', g.photo.hideUI);
+    const select = document.getElementById('photo-shutter') as HTMLSelectElement | null;
+    if (select) { const want = String(l.shutter); if (select.value !== want) { const opt = Array.from(select.options).find(o => Math.abs(Number(o.value) - l.shutter) < 1e-6); if (opt) select.value = opt.value; } }
+    const save = document.getElementById('photo-save') as HTMLButtonElement | null;
+    if (save) save.disabled = g.photo.captureBusy;
+    for (const c of Array.from(el.querySelectorAll<HTMLElement>('[data-gallery-count]'))) c.textContent = String(g.gallery.length);
     const toast = $('.photo-toast', el);
     if (g.photo.savedT > 0) {
       if (!toast) { const d = document.createElement('div'); d.className = 'photo-toast'; d.setAttribute('role', 'status'); d.textContent = t('photo.saved'); el.appendChild(d); }
     } else if (toast && toast.parentNode) toast.remove();
+    this.updatePadHint();
+  }
+
+  // ------------------------------------------------------------------ gallery
+  private galleryDate(ms: number): string {
+    try { return new Date(ms).toLocaleDateString(getLang() === 'fr' ? 'fr-FR' : 'en-GB', { day: '2-digit', month: 'short', year: 'numeric' }); }
+    catch { return ''; }
+  }
+
+  private galleryDetail(m: GalleryMeta): string {
+    const filter = t('photo.filters.' + (PHOTO_FILTERS.includes(m.filter as any) ? m.filter : 'none'));
+    const ev = `${m.exposureEv >= 0 ? '+' : '−'}${Math.abs(m.exposureEv).toFixed(1)}`;
+    const clock = this.photoClock(m.hour);
+    const fov = Math.round(m.fov);
+    if (m.shutter > 0) return t('gallery.detail', { filter, ev, clock, fov, shutter: Math.round(1 / m.shutter) });
+    return t('gallery.detailShutterOff', { filter, ev, clock, fov });
+  }
+
+  private renderGallery() {
+    const g = this.game;
+    const modal = $('#gallery-modal');
+    if (!g.galleryOpen) { modal.classList.add('hidden'); modal.innerHTML = ''; return; }
+    modal.classList.remove('hidden');
+    const shot = g.galleryViewId ? g.galleryViewMeta : null;
+    const url = g.galleryViewUrlPublic();
+    let body = '';
+    if (shot && url) {
+      const stage = t(STAGES[shot.stage].nameKey), car = t(CARS[shot.car].nameKey), date = this.galleryDate(shot.date);
+      body = `
+        <div class="gallery-lightbox">
+          <div class="gallery-stage"><img class="gallery-full" src="${esc(url)}" alt="${esc(t('gallery.shotAria', { stage, car, date }))}" draggable="false"></div>
+          <div class="gallery-info">
+            <b>${esc(stage)} · ${esc(car)}</b>
+            <span>${esc(this.galleryDetail(shot))}</span>
+            <span>${esc(`${shot.width} × ${shot.height} · ${date}`)}</span>
+          </div>
+          <div class="gallery-lightbox-actions">
+            <button type="button" class="btn primary" id="gallery-download-btn" data-action="gallery-download" data-id="${esc(shot.id)}">${esc(t('gallery.download'))}</button>
+            <button type="button" class="btn danger" id="gallery-delete-btn" data-action="gallery-ask-delete">${esc(t('gallery.delete'))}</button>
+            <button type="button" class="btn" id="gallery-back-btn" data-action="gallery-back">${esc(t('common.back'))}</button>
+          </div>
+        </div>`;
+    } else if (g.galleryBusy && !g.gallery.length) {
+      body = `<div class="gallery-empty"><b>${esc(t('gallery.loading'))}</b></div>`;
+    } else if (!g.gallery.length) {
+      body = `<div class="gallery-empty"><b>${esc(t('gallery.empty'))}</b><span>${esc(t('gallery.emptyHint'))}</span></div>`;
+    } else {
+      const cells = g.gallery.map((m) => {
+        const stage = t(STAGES[m.stage].nameKey), car = t(CARS[m.car].nameKey), date = this.galleryDate(m.date);
+        const thumb = g.galleryThumbs[m.id];
+        const label = t('gallery.shotAria', { stage, car, date });
+        return `<button type="button" class="gallery-thumb" id="gallery-shot-${esc(m.id)}" data-action="gallery-open" data-id="${esc(m.id)}" aria-label="${esc(label)}">
+          ${thumb ? `<img src="${esc(thumb)}" alt="" draggable="false" />` : `<i class="gallery-thumb-fallback">R</i>`}
+          <span class="gallery-thumb-meta"><b>${esc(stage)}</b><small>${esc(car)} · ${esc(date)}</small></span>
+        </button>`;
+      }).join('');
+      body = `<div class="gallery-grid">${cells}</div>`;
+    }
+    const confirm = g.galleryConfirm ? `
+      <div class="gallery-confirm" role="alertdialog" aria-modal="true" aria-label="${esc(t('gallery.confirm'))}">
+        <p>${esc(g.galleryConfirm === 'clear' ? t('gallery.confirmClear', { n: g.gallery.length }) : t('gallery.confirmDelete'))}</p>
+        <div class="gallery-confirm-actions">
+          <button type="button" class="btn danger" id="gallery-confirm-btn" data-action="gallery-confirm">${esc(t('gallery.confirm'))}</button>
+          <button type="button" class="btn" id="gallery-cancel-btn" data-action="gallery-cancel-confirm">${esc(t('gallery.cancel'))}</button>
+        </div>
+      </div>` : '';
+    const footer = shot ? '' : `
+      <footer class="gallery-foot">
+        <button type="button" class="btn small-btn danger" id="gallery-clear-btn" data-action="gallery-ask-clear" ${g.gallery.length && !g.galleryBusy ? '' : 'disabled'}>${esc(t('gallery.clear'))}</button>
+        <button type="button" class="btn small-btn" data-action="gallery-close" data-nav-skip>${esc(t('common.close'))}</button>
+      </footer>`;
+    modal.innerHTML = `
+      <div class="gallery-card panel" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
+        <header class="gallery-head">
+          <div><div class="panel-kicker">RALLYE</div><h2 id="gallery-title">${esc(t('gallery.title'))}</h2><p class="gallery-sub">${esc(t('gallery.subtitle', { max: MAX_GALLERY_SHOTS }))}</p></div>
+          <button type="button" class="icon-btn close" data-action="gallery-close" aria-label="${esc(t('common.close'))}">✕</button>
+        </header>
+        <div class="gallery-body">${body}</div>
+        ${footer}
+        ${confirm}
+      </div>`;
+  }
+
+  // ------------------------------------------------------------------ controller menu navigation
+  private setPadMode(on: boolean) {
+    if (this.padMode === on) return;
+    this.padMode = on;
+    document.body.classList.toggle('pad-nav', on);
+    this.updatePadHint();
+  }
+
+  private navScope(): { root: HTMLElement; key: string; allowStick: boolean; kind: string } | null {
+    const g = this.game;
+    const el = (id: string) => document.getElementById(id);
+    if (g.galleryOpen) {
+      if (g.galleryConfirm) {
+        const confirm = document.querySelector<HTMLElement>('.gallery-confirm');
+        if (confirm) return { root: confirm, key: 'gallery-confirm', allowStick: true, kind: 'gallery-confirm' };
+      }
+      const modal = el('gallery-modal');
+      return modal ? { root: modal, key: 'gallery', allowStick: true, kind: 'gallery' } : null;
+    }
+    if (g.settingsOpen) { const m = el('settings-modal'); return m ? { root: m, key: 'settings', allowStick: true, kind: 'settings' } : null; }
+    if (g.ghostDialog) { const m = el('ghost-modal'); return m ? { root: m, key: 'ghost', allowStick: true, kind: 'ghost' } : null; }
+    if (g.getRecapInfo() && g.screen === 'results') { const r = el('recap'); return r ? { root: r, key: 'recap', allowStick: true, kind: 'recap' } : null; }
+    if (g.photo.active) { const p = el('photo-ui'); return p ? { root: p, key: 'photo', allowStick: false, kind: 'photo' } : null; }
+    if (g.screen === 'race' && g.paused) { const p = el('pause'); return p ? { root: p, key: 'pause', allowStick: true, kind: 'pause' } : null; }
+    if (g.screen === 'title' || g.screen === 'garage' || (g.screen === 'results' && g.results)) {
+      const sc = el('screen-' + g.screen);
+      return sc ? { root: sc, key: g.screen, allowStick: true, kind: g.screen } : null;
+    }
+    return null;
+  }
+
+  private navCandidates(root: HTMLElement): HTMLElement[] {
+    const all = Array.from(root.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]'));
+    const out: HTMLElement[] = [];
+    for (const el of all) {
+      if ((el as HTMLButtonElement).disabled) continue;
+      if (el instanceof HTMLInputElement && el.type !== 'range' && el.tabIndex < 0) continue;
+      if (el.tabIndex < 0 && !(el instanceof HTMLInputElement)) continue;
+      if (el.closest('[inert], .hidden, .photo-hidden, [data-nav-skip]')) continue;
+      if (el.getAttribute('aria-hidden') === 'true') continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      out.push(el);
+    }
+    return out;
+  }
+
+  private focusNavEl(el: HTMLElement) {
+    try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch { /* ignore */ }
+  }
+
+  private navStepRange(el: HTMLInputElement, dir: -1 | 1): boolean {
+    const min = Number(el.min), max = Number(el.max), step = Number(el.step) || 1;
+    const next = stepRange(Number(el.value), Number.isFinite(min) ? min : 0, Number.isFinite(max) ? max : 100, step, dir);
+    if (next === Number(el.value)) return false;
+    el.value = String(next);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
+  private navCycleSelect(el: HTMLSelectElement, dir: -1 | 1) {
+    if (!el.options.length) return;
+    el.selectedIndex = cycleIndex(el.selectedIndex, el.options.length, dir);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  private activateNavEl(el: HTMLElement) {
+    const g = this.game;
+    if (el instanceof HTMLInputElement) {
+      if (el.type === 'range') { this.navStepRange(el, 1); return; }
+      if (el.type === 'text' || el.type === 'search' || el.type === 'url') { this.toast(t('pad.textHint'), 'info'); return; }
+      el.click(); return;
+    }
+    if (el instanceof HTMLSelectElement) { this.navCycleSelect(el, 1); return; }
+    if (el instanceof HTMLTextAreaElement) {
+      if (el.readOnly) return;
+      this.toast(t('pad.textHint'), 'info');
+      return;
+    }
+    el.click();
+  }
+
+  private navHintKey(): string {
+    const g = this.game, sc = this.navScope();
+    if (!sc) return '';
+    return `${g.lang}|${sc.key}|${sc.kind === 'gallery' && g.galleryViewId ? 'view' : 'list'}|${sc.kind === 'photo' ? `${g.photo.hideUI ? 'hidden' : 'shown'}-${this.photoTab}` : ''}|${g.galleryConfirm ?? ''}`;
+  }
+
+  private updatePadHint() {
+    const el = document.getElementById('pad-hint');
+    if (!el) return;
+    const g = this.game, sc = this.navScope();
+    const hiddenPhoto = sc?.kind === 'photo' && g.photo.hideUI;
+    if (!this.padMode || !sc || hiddenPhoto) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      this.lastPadHintKey = '';
+      return;
+    }
+    const key = this.navHintKey();
+    if (key === this.lastPadHintKey) { el.classList.remove('hidden'); return; }
+    this.lastPadHintKey = key;
+    const items: [string, string][] = [];
+    const add = (k: string, label: string) => items.push([k, label]);
+    const backLabel = sc.kind === 'pause' ? t('pad.resume') : t('pad.back');
+    if (sc.kind === 'photo') {
+      add('A', t('pad.select')); add('B', t('pad.back')); add('✥', t('pad.move')); add('◀ ▶', t('pad.adjust'));
+      add('LB RB', t('pad.tab')); add('X', t('pad.capture')); add('Y', t('pad.hideUi'));
+    } else if (sc.kind === 'gallery' && g.galleryViewId) {
+      add('A', t('pad.select')); add('B', t('pad.back')); add('X', t('gallery.download')); add('✥', t('pad.move'));
+    } else {
+      add('A', t('pad.select'));
+      if (g.galleryConfirm) add('B', t('pad.back'));
+      else if (sc.kind === 'title') { /* title has no back */ }
+      else add('B', backLabel);
+      add('✥', t('pad.move'));
+    }
+    el.innerHTML = items.map(([k, label]) => `<span><kbd>${esc(k)}</kbd>${esc(label)}</span>`).join('');
+    el.classList.remove('hidden');
+  }
+
+  /** Polls the standard gamepad for menu focus navigation; driving uses InputManager directly. */
+  tickGamepadNav(dt: number) {
+    const g = this.game, input = g.input;
+    const sc = this.navScope();
+    if (!sc) {
+      updateRepeat(this.padRepeat, null, dt);
+      this.padScopeKey = ''; this.padNeedNeutral = false;
+      return;
+    }
+    if (sc.key !== this.padScopeKey) {
+      this.padScopeKey = sc.key;
+      this.padRepeat = createRepeatState();
+      this.padNeedNeutral = true;
+    }
+    const pressed = (i: number) => input.consumePadButton(i);
+    const a = pressed(0), b = pressed(1), x = pressed(2), y = pressed(3), lb = pressed(4), rb = pressed(5);
+    let vx = (input.padButtonDown(15) ? 1 : 0) - (input.padButtonDown(14) ? 1 : 0);
+    let vy = (input.padButtonDown(13) ? 1 : 0) - (input.padButtonDown(12) ? 1 : 0);
+    if (sc.allowStick) {
+      const st = input.padLeftStick();
+      vx += st.x; vy += st.y;
+    }
+    let dir: NavDir | null = dirFromVector(vx, vy, 0.52);
+    if (dir && this.padNeedNeutral) dir = null;
+    if (!dir) this.padNeedNeutral = false;
+    const steps = updateRepeat(this.padRepeat, dir, dt);
+    const any = a || b || x || y || lb || rb || steps > 0;
+    if (!any) return;
+    this.setPadMode(true);
+
+    if (b) {
+      g.gamepadBack();
+      this.padRepeat = createRepeatState();
+      return;
+    }
+    if (sc.kind === 'photo') {
+      if (g.photo.hideUI) {
+        if (y) {
+          g.photo.hideUI = false; g.ui.updatePhotoUI();
+          const c = this.navCandidates(sc.root); if (c.length) this.focusNavEl(c[0]);
+        } else if (x) { void g.savePhoto(); }
+        return;
+      }
+      if (lb || rb) {
+        const order: ('light' | 'lens' | 'scene')[] = ['light', 'lens', 'scene'];
+        const i = order.indexOf(this.photoTab);
+        this.switchPhotoTab(order[(i + (rb ? 1 : -1) + order.length) % order.length]);
+        return;
+      }
+      if (x) { void g.savePhoto(); return; }
+      if (y) { g.photo.hideUI = true; g.ui.updatePhotoUI(); return; }
+    } else if (sc.kind === 'gallery' && g.galleryViewId && x) {
+      void g.downloadGalleryShot();
+      return;
+    }
+
+    const cands = this.navCandidates(sc.root);
+    if (!cands.length) return;
+    let cur = cands.find(el => el === document.activeElement) ?? null;
+    if (!cur) {
+      // First navigation input establishes focus on the first control.
+      cur = cands[0];
+      this.focusNavEl(cur);
+      if (!a && steps === 0) return;
+      if (a) this.activateNavEl(cur);
+      return;
+    }
+    if (steps > 0 && dir) {
+      if ((dir === 'left' || dir === 'right') && cur instanceof HTMLInputElement && cur.type === 'range') {
+        this.navStepRange(cur, dir === 'right' ? 1 : -1);
+        return;
+      }
+      if ((dir === 'left' || dir === 'right') && cur instanceof HTMLSelectElement) {
+        this.navCycleSelect(cur, dir === 'right' ? 1 : -1);
+        return;
+      }
+      const items = cands.map(el => {
+        const r = el.getBoundingClientRect();
+        return { el, x: r.left, y: r.top, w: r.width, h: r.height };
+      });
+      const curItem = items.find(i => i.el === cur);
+      if (curItem) {
+        const next = pickNavTarget(items, curItem, dir);
+        if (next) this.focusNavEl(next.el);
+      }
+      return;
+    }
+    if (a) this.activateNavEl(cur);
   }
 
   // ------------------------------------------------------------------ results
@@ -1024,7 +1464,7 @@ export class GameUI {
             <div class="set-row"><span class="set-label">${esc(t('settings.fullscreen'))}</span><button class="btn small-btn" data-action="toggle-fullscreen">${g.fullscreen ? ICONS.exitFs : ICONS.fullscreen}<span>${esc(fsLabel)}</span></button></div>
             ${g.fullscreenError ? `<div class="set-error">${esc(g.fullscreenError)}</div>` : ''}
             <div class="set-row col" role="group" aria-labelledby="set-quality-label"><span class="set-label" id="set-quality-label">${esc(t('settings.quality'))}</span>${seg('quality', (['low', 'balanced', 'high', 'ultra'] as QualityId[]).map(q => [q, t(QUALITY[q].nameKey)]), s.quality)}<small class="set-note">${esc(t('settings.qualityNote'))}</small></div>
-            <div class="set-row"><span class="set-label">${esc(t('settings.dynamicRes'))}</span><button class="switch ${s.dynamicRes ? 'on' : ''}" data-setting="dynamicRes" data-value="${s.dynamicRes ? 'off' : 'on'}" role="switch" aria-checked="${s.dynamicRes}" aria-label="${esc(t('settings.dynamicRes'))}"><i></i></button></div>
+            <div class="set-row"><span class="set-label">${esc(t('settings.dynamicRes'))}</span><button id="set-dynamicRes" class="switch ${s.dynamicRes ? 'on' : ''}" data-setting="dynamicRes" data-value="${s.dynamicRes ? 'off' : 'on'}" role="switch" aria-checked="${s.dynamicRes}" aria-label="${esc(t('settings.dynamicRes'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.dynamicResNote'))}</small>
           </section>
           <section>
@@ -1033,7 +1473,7 @@ export class GameUI {
             ${range('shake', t('settings.shake'), s.shake, 0, 1.5, 0.1, v => `${Math.round(v * 100)}%`)}
             <div class="set-row" role="group" aria-labelledby="set-transmission-label"><span class="set-label" id="set-transmission-label">${esc(t('settings.transmission'))}</span>${seg('transmission', [['auto', t('settings.trans.auto')], ['manual', t('settings.trans.manual')]], s.transmission)}</div>
             <div class="set-row" role="group" aria-labelledby="set-camera-label"><span class="set-label" id="set-camera-label">${esc(t('settings.camera'))}</span>${seg('camera', [['chase', t('settings.cam.chase')], ['hood', t('settings.cam.hood')], ['cockpit', t('settings.cam.cockpit')]], s.camera)}</div>
-            <div class="set-row"><span class="set-label">${esc(t('garage.ghost'))}</span><button class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button></div>
+            <div class="set-row"><span class="set-label">${esc(t('garage.ghost'))}</span><button id="set-ghost" class="switch ${s.ghost ? 'on' : ''}" data-setting="ghost" data-value="${s.ghost ? 'off' : 'on'}" role="switch" aria-checked="${s.ghost}" aria-label="${esc(t('garage.ghost'))}"><i></i></button></div>
             <div class="set-row"><span class="set-label">${esc(t('settings.stageRecap'))}</span><button id="set-stageRecap" class="switch ${s.stageRecap ? 'on' : ''}" data-setting="stageRecap" data-value="${s.stageRecap ? 'off' : 'on'}" role="switch" aria-checked="${s.stageRecap}" aria-label="${esc(t('settings.stageRecap'))}"><i></i></button></div>
             <small class="set-note">${esc(t('settings.stageRecapNote'))}</small>
             <div class="set-row"><span class="set-label">${esc(t('settings.windshieldFx'))}</span><button id="set-windshieldFx" class="switch ${s.windshieldFx ? 'on' : ''}" data-setting="windshieldFx" data-value="${s.windshieldFx ? 'off' : 'on'}" role="switch" aria-checked="${s.windshieldFx}" aria-label="${esc(t('settings.windshieldFx'))}"><i></i></button></div>
@@ -1086,10 +1526,23 @@ export class GameUI {
 
   // ------------------------------------------------------------------ events
   private onClick(e: Event) {
-    const target = (e.target as HTMLElement).closest('[data-action],[data-setting]') as HTMLElement | null;
+    const target = (e.target as HTMLElement).closest('[data-action],[data-setting],[data-photo-action]') as HTMLElement | null;
     if (!target) return;
-    const action = target.dataset.action;
     const g = this.game;
+    if (target.dataset.photoAction) {
+      g.audio.click(); g.audio.resume();
+      switch (target.dataset.photoAction) {
+        case 'tab': this.switchPhotoTab(target.dataset.tab as 'light' | 'lens' | 'scene'); break;
+        case 'filter': g.setPhotoLook({ filter: Number(target.dataset.value) }); break;
+        case 'toggle-dof': g.setPhotoLook({ dof: !g.photo.look.dof }); break;
+        case 'focus-car': g.focusPhotoOnCar(); break;
+        case 'toggle-hide-car': g.setPhotoLook({ hideCar: !g.photo.look.hideCar }); break;
+        case 'toggle-hide-ui': g.photo.hideUI = !g.photo.hideUI; g.ui.updatePhotoUI(); break;
+        case 'reset-photo': g.resetPhotoLook(); break;
+      }
+      return;
+    }
+    const action = target.dataset.action;
     if (!action && target.dataset.setting && target.tagName === 'BUTTON') {
       if (target.dataset.setting === 'timeOfDay') {
         g.changeSetting('timeOfDay', { stage: target.dataset.stage as StageId, tod: target.dataset.value });
@@ -1131,7 +1584,16 @@ export class GameUI {
       case 'restart': g.restartRace(); break;
       case 'photo': g.enterPhoto(); break;
       case 'exit-photo': g.exitPhoto(); break;
-      case 'save-photo': g.savePhoto(); break;
+      case 'save-photo': void g.savePhoto(); break;
+      case 'open-gallery': void g.openGallery(); break;
+      case 'gallery-close': g.closeGallery(); break;
+      case 'gallery-open': void g.openGalleryShot(target.dataset.id || ''); break;
+      case 'gallery-back': g.galleryBack(); break;
+      case 'gallery-download': void g.downloadGalleryShot(target.dataset.id || undefined); break;
+      case 'gallery-ask-delete': g.askGalleryDelete(); break;
+      case 'gallery-ask-clear': g.askGalleryClear(); break;
+      case 'gallery-cancel-confirm': g.cancelGalleryConfirm(); break;
+      case 'gallery-confirm': void g.confirmGalleryAction(); break;
       case 'quit-race': g.quitToTitle(); break;
       case 'results-action': g.resultsAction(target.dataset.act || ''); break;
     }
@@ -1139,8 +1601,19 @@ export class GameUI {
 
   private onForm(e: Event, live = false) {
     const target = e.target as HTMLInputElement | HTMLSelectElement;
-    if (!target?.dataset?.setting) return;
     const g = this.game;
+    if (target?.dataset?.photoFov != null) {
+      g.photo.fovDeg = Math.max(22, Math.min(100, Number(target.value)));
+      g.ui.updatePhotoUI();
+      return;
+    }
+    const photoKey = target?.dataset?.photoSetting;
+    if (photoKey) {
+      const v = Number(target.value);
+      g.setPhotoLook({ [photoKey]: v } as any);
+      return;
+    }
+    if (!target?.dataset?.setting) return;
     const key = target.dataset.setting;
     let value: any = target.value;
     if (target.type === 'range') value = Number(target.value);

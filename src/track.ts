@@ -1,5 +1,5 @@
 import { clamp, lerp, smoothstep, TAU } from './math';
-import { fbm2, mulberry32, ridged2, valueNoise2, type Rng } from './noise';
+import { fbm2, mulberry32, ridged2, valueNoise2, valueNoise2Deriv, type Rng } from './noise';
 import type { Pacenote } from './types';
 import type { StageDef, StageId } from './config';
 
@@ -33,6 +33,29 @@ export interface BarrierSpan {
   startS: number;
   endS: number;
   kind: 'rail' | 'wall' | 'fence';
+  /** True for the Alpine tunnel walls (rendered by the tunnel mesh, not the barrier builder). */
+  tunnel?: boolean;
+}
+
+export interface TunnelLamp {
+  x: number; y: number; z: number; s: number;
+}
+
+/** Alpine tunnel cross-section and path metadata shared by world, shaders and lights. */
+export interface TunnelSpan {
+  /** Visible tunnel interior (including the portal canopy extensions). */
+  startS: number;
+  endS: number;
+  /** Range where the terrain heightfield is raised over the tunnel. */
+  coreStartS: number;
+  coreEndS: number;
+  wallOffset: number;
+  springHeight: number;
+  archRise: number;
+  wallThickness: number;
+  /** Four centreline points used by the shaders to mask the tunnel interior. */
+  points: [number, number, number][];
+  lamps: TunnelLamp[];
 }
 
 export interface LocateResult {
@@ -239,6 +262,7 @@ export class Track {
   pacenotes: Pacenote[] = [];
   barriers: BarrierSpan[] = [];
   obstacles: Obstacle[] = [];
+  tunnel: TunnelSpan | null = null;
 
   // heightfield
   cols = 0; rows = 0; cell = 1;
@@ -401,9 +425,40 @@ export class Track {
       if (gBefore - gAfter > 0.085 && ss[i].grade < 0.02) ss[i].crest = true;
     }
 
+    this.finishS = Math.max(this.startS + 200, this.length - FINISH_MARGIN);
+    this.buildTunnel();
     this.buildBarriers();
     this.buildPacenotes();
-    this.finishS = Math.max(this.startS + 200, this.length - FINISH_MARGIN);
+  }
+
+  /**
+   * Alpine has one stone tunnel through a raised mountain shoulder on the long
+   * gentle S-bend around s 1108..1258 (portal canopies extend 4 m beyond it).
+   * The visible wall spans and terrain overburden both derive from this span.
+   */
+  private buildTunnel() {
+    if (this.def.id !== 'alpine') { this.tunnel = null; return; }
+    const coreStartS = 1108, coreEndS = 1258, canopy = 4;
+    if (coreEndS + canopy + 40 >= this.finishS || coreStartS - canopy < this.startS + 20) { this.tunnel = null; return; }
+    const ss = this.samples;
+    const startS = coreStartS - canopy, endS = coreEndS + canopy;
+    // Four centreline points (start, 1/3, 2/3, end) for the shader's interior mask.
+    const points: [number, number, number][] = [];
+    for (let k = 0; k < 4; k++) {
+      const s = startS + ((endS - startS) * k) / 3;
+      const p = ss[clamp(Math.round(s), 0, ss.length - 1)];
+      points.push([p.x, p.y, p.z]);
+    }
+    const lamps: TunnelLamp[] = [];
+    for (let s = coreStartS + 9; s <= coreEndS - 9; s += 18) {
+      const p = ss[clamp(Math.round(s), 0, ss.length - 1)];
+      lamps.push({ x: p.x, y: p.y + 3.25 + 2.1 - 0.55, z: p.z, s });
+    }
+    this.tunnel = {
+      startS, endS, coreStartS, coreEndS,
+      wallOffset: 0.62, springHeight: 3.25, archRise: 2.1, wallThickness: 0.75,
+      points, lamps,
+    };
   }
 
   private buildBarriers() {
@@ -448,6 +503,21 @@ export class Track {
       if (def.id === 'snow' && arcLen > 42 && rng() < 0.65) {
         spans.push({ side: (-side) as -1 | 1, startS: c.start * DS + 4, endS: c.end * DS - 4, kind: 'fence' });
       }
+    }
+    // Trim normal corner barriers out of the tunnel interior and add the tunnel's
+    // own full-length walls on both sides (physics uses the same barrier flags).
+    if (this.tunnel) {
+      const ts = this.tunnel.startS, te = this.tunnel.endS;
+      const clipped: BarrierSpan[] = [];
+      for (const sp of spans) {
+        if (sp.endS <= ts || sp.startS >= te) { clipped.push(sp); continue; }
+        if (sp.startS < ts - 0.5) clipped.push({ ...sp, endS: ts });
+        if (sp.endS > te + 0.5) clipped.push({ ...sp, startS: te });
+      }
+      clipped.push({ side: -1, startS: ts, endS: te, kind: 'wall', tunnel: true });
+      clipped.push({ side: 1, startS: ts, endS: te, kind: 'wall', tunnel: true });
+      spans.length = 0;
+      spans.push(...clipped);
     }
     // Sort and truncate any overlaps on the same side (keep union).
     spans.sort((a, b) => a.startS - b.startS);
@@ -848,6 +918,129 @@ export class Track {
 
   private _tLoc = this.scratchLoc;
   private _tmpN: [number, number, number] = [0, 1, 0];
+  private _tmpBumpGrad: [number, number] = [0, 0];
+  private _bumpTmp: [number, number, number, number] = [0, 0, 0, 0];
+  private _bumpOut: [number, number, number] = [0, 0, 0];
+  private _bumpN1: [number, number, number] = [0, 0, 0];
+  private _bumpN2: [number, number, number] = [0, 0, 0];
+
+  /**
+   * Deterministic road-surface roughness (metres) + derivatives, shared by physics
+   * raycasts and the road mesh. out = [height, dh/ds, dh/d(lateral)].
+   * Stage-specific: tarmac joints/patches, gravel washboard and lumps, snow crust
+   * ridges. Tapers to zero at the road edge and just after the start.
+   */
+  roadBumpEx(s: number, lateral: number, halfWidth: number, out: [number, number, number]) {
+    const hw = Math.max(1, halfWidth);
+    const latF = clamp(lateral / hw, -1.25, 1.25);
+    const absLatF = Math.abs(latF);
+    const tEdge = (absLatF - 0.72) / 0.28; // smoothstep(0.72, 1.0, |latF|)
+    const tc = clamp(tEdge, 0, 1);
+    const edge = 1 - tc * tc * (3 - 2 * tc);
+    if (edge <= 0) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+    const tFade = clamp((s - 2) / 18, 0, 1);
+    const fade = tFade * tFade * (3 - 2 * tFade);
+    if (fade <= 0) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+    // Derivatives of the edge/fade envelopes (chain-rule applied below).
+    const dEdgeDlatF = (tEdge > 0 && tEdge < 1) ? -(6 * tEdge * (1 - tEdge) / 0.28) * (latF < 0 ? -1 : 1) : 0;
+    const dEdgeDl = dEdgeDlatF / hw;
+    const dFadeDs = (s > 2 && s < 20) ? 6 * tFade * (1 - tFade) / 18 : 0;
+    const def = this.def;
+    const seed = def.seed & 0xffff;
+    const n1 = this._bumpN1, n2 = this._bumpN2;
+    let h = 0, hs = 0, hl = 0;
+    const addNoise = (x: number, y: number, sd: number, amp: number, cs: number, cl: number, centered = true) => {
+      valueNoise2Deriv(x, y, sd, n1);
+      h += ((centered ? n1[0] - 0.5 : n1[0])) * amp;
+      hs += n1[1] * cs * amp;
+      hl += n1[2] * cl * amp;
+    };
+    if (def.id === 'alpine') {
+      // Expansion joints every 11.5 m, tarmac patch settling and gentle swells.
+      const ang = ((s + 4.2) / 11.5) * TAU;
+      const jb = 0.5 + 0.5 * Math.cos(ang);
+      const joint = Math.pow(jb, 16);
+      h += joint * 0.03;
+      hs += 16 * Math.pow(jb, 15) * 0.5 * -Math.sin(ang) * (TAU / 11.5) * 0.03;
+      addNoise(s * 0.21 + 3.7, lateral * 0.16 + 1.9, seed, 0.032, 0.21, 0.16);
+      addNoise(s * 0.5 + 11.3, lateral * 0.34 + 5.2, seed + 19, 0.017, 0.5, 0.34);
+      const sn = Math.sin(s * 2.1 + latF * 1.3), csn = Math.cos(s * 2.1 + latF * 1.3);
+      h += sn * 0.006; hs += csn * 2.1 * 0.006; hl += csn * (1.3 / hw) * 0.006;
+      const sn2 = Math.sin(s * 0.92 + seed * 0.01);
+      h += sn2 * 0.008; hs += Math.cos(s * 0.92 + seed * 0.01) * 0.92 * 0.008;
+      addNoise(s * 0.085 + 7.1, 0.5, seed + 31, 0.02, 0.085, 0);
+    } else if (def.id === 'forest') {
+      // Gravel washboard, loose lumps and worn wheel ruts.
+      valueNoise2Deriv(s * 0.035, 2.0, seed + 5, n1);
+      valueNoise2Deriv(s * 0.06, 7.2, seed + 9, n2);
+      const phase = s * (TAU / 2.6) + (n1[0] - 0.5) * 4;
+      const dphase = TAU / 2.6 + n1[1] * 0.035 * 4;
+      const ampMod = 0.5 + n2[0];
+      const sp = Math.sin(phase), cp = Math.cos(phase);
+      h += sp * 0.011 * ampMod;
+      hs += (cp * dphase * 0.011 * ampMod + sp * 0.011 * n2[1] * 0.06);
+      addNoise(s * 0.18 + 2.3, lateral * 0.17 + 4.4, seed, 0.05, 0.18, 0.17);
+      addNoise(s * 0.42 + 9.8, lateral * 0.35 + 1.2, seed + 17, 0.024, 0.42, 0.35);
+      const sn = Math.sin(s * 1.55 + 0.7);
+      h += sn * 0.008; hs += Math.cos(s * 1.55 + 0.7) * 1.55 * 0.008;
+      const r = (Math.abs(latF) - 0.42) / 0.18;
+      const er = Math.exp(-r * r);
+      h -= 0.014 * er;
+      hl += 0.014 * er * 2 * r / 0.18 * (latF < 0 ? -1 : 1) / hw;
+      addNoise(s * 0.07 + 4.1, 3.3, seed + 41, 0.028, 0.07, 0);
+    } else {
+      // Lumpy packed snow, ice ridges and compressed wheel tracks.
+      addNoise(s * 0.16 + 6.4, lateral * 0.15 + 2.8, seed, 0.044, 0.16, 0.15);
+      addNoise(s * 0.37 + 1.7, lateral * 0.3 + 6.1, seed + 23, 0.022, 0.37, 0.3);
+      const sn = Math.sin(s * 1.25 + latF * 0.9 + 1.1), csn = Math.cos(s * 1.25 + latF * 0.9 + 1.1);
+      h += sn * 0.008; hs += csn * 1.25 * 0.008; hl += csn * (0.9 / hw) * 0.008;
+      const r = (Math.abs(latF) - 0.42) / 0.2;
+      const er = Math.exp(-r * r);
+      h -= 0.012 * er;
+      hl += 0.012 * er * 2 * r / 0.2 * (latF < 0 ? -1 : 1) / hw;
+      addNoise(s * 0.06 + 8.3, 1.7, seed + 37, 0.032, 0.06, 0);
+    }
+    out[0] = h * edge * fade;
+    out[1] = hs * edge * fade + h * edge * dFadeDs;
+    out[2] = (hl * edge + h * dEdgeDl) * fade;
+  }
+
+  roadBump(s: number, lateral: number, halfWidth: number): number {
+    this.roadBumpEx(s, lateral, halfWidth, this._bumpOut);
+    return this._bumpOut[0];
+  }
+
+  /** Bump gradient in (s, lateral) metres: out = [db/ds, db/dl]. */
+  roadBumpGradient(s: number, lateral: number, halfWidth: number, out: [number, number]) {
+    this.roadBumpEx(s, lateral, halfWidth, this._bumpOut);
+    out[0] = this._bumpOut[1]; out[1] = this._bumpOut[2];
+  }
+
+  bumpNormal(
+    fx: number, fz: number, rx: number, rz: number,
+    nx: number, ny: number, nz: number, bs: number, bl: number,
+    out: [number, number, number],
+  ) {
+    const invNy = 1 / Math.max(0.2, ny);
+    const gx = -nx * invNy + bs * fx + bl * rx;
+    const gz = -nz * invNy + bs * fz + bl * rz;
+    const nl = Math.hypot(gx, 1, gz) || 1;
+    out[0] = -gx / nl; out[1] = 1 / nl; out[2] = -gz / nl;
+  }
+
+  /**
+   * Banked road normal perturbed by the bump gradient. Inputs are the smooth
+   * centreline frame (horizontal forward/right + banked normal) at (s, lateral).
+   */
+  roadNormalWithBump(
+    s: number, lateral: number, halfWidth: number,
+    fx: number, fz: number, rx: number, rz: number,
+    nx: number, ny: number, nz: number,
+    out: [number, number, number],
+  ) {
+    this.roadBumpEx(s, lateral, halfWidth, this._bumpOut);
+    this.bumpNormal(fx, fz, rx, rz, nx, ny, nz, this._bumpOut[1], this._bumpOut[2], out);
+  }
 
   surfaceAt(x: number, z: number, hint: number | undefined, out: SurfaceResult): SurfaceResult {
     const loc = this.locate(x, z, hint, this._tLoc);
@@ -858,9 +1051,11 @@ export class Track {
     out.s = loc.s;
     out.lateral = loc.lateral;
     if (al <= hw + 0.05) {
-      // Road surface
-      out.h = loc.roadY;
-      out.nx = loc.nx; out.ny = loc.ny; out.nz = loc.nz;
+      // Road surface: smooth banked plane + deterministic stage bumps.
+      this.roadBumpEx(loc.s, loc.lateral, hw, this._bumpOut);
+      out.h = loc.roadY + this._bumpOut[0];
+      this.bumpNormal(loc.fx, loc.fz, loc.cx, loc.cz, loc.nx, loc.ny, loc.nz, this._bumpOut[1], this._bumpOut[2], this._tmpN);
+      out.nx = this._tmpN[0]; out.ny = this._tmpN[1]; out.nz = this._tmpN[2];
       out.zone = 0;
       let ice = 0;
       if (this.def.icePatches > 0) {

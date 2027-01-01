@@ -35,6 +35,20 @@ export const valueNoise2 = (x: number, y: number, seed = 0) => {
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 };
 
+/** Value noise + analytic partial derivatives: out = [value, d/dx, d/dy]. */
+export const valueNoise2Deriv = (x: number, y: number, seed: number, out: [number, number, number]) => {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  const dux = 6 * fx * (1 - fx), duy = 6 * fy * (1 - fy);
+  const a = hash2(ix, iy, seed), b = hash2(ix + 1, iy, seed);
+  const c = hash2(ix, iy + 1, seed), d = hash2(ix + 1, iy + 1, seed);
+  const cross = a - b - c + d;
+  out[0] = a + (b - a) * ux + (c - a) * uy + cross * ux * uy;
+  out[1] = dux * ((b - a) + cross * uy);
+  out[2] = duy * ((c - a) + cross * ux);
+};
+
 export const fbm2 = (x: number, y: number, octaves = 4, seed = 0, lacunarity = 2.03, gain = 0.5) => {
   let sum = 0, amp = 0.5, norm = 0, fx = x, fy = y;
   for (let i = 0; i < octaves; i++) {

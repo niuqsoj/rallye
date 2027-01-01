@@ -319,4 +319,156 @@ export function resolveGhostPick(runs: GhostRun[], stage: StageId, car: CarId, p
   return run && ghostRunFits(run, stage, car) ? run : null;
 }
 
+// ---- Photo gallery (IndexedDB, separate database from ghosts) ----
+export const MAX_GALLERY_SHOTS = 12;
+export const MAX_GALLERY_BYTES = 48 * 1024 * 1024;
+
+export interface GalleryMeta {
+  id: string;
+  date: number;
+  stage: StageId;
+  car: CarId;
+  livery: number;
+  width: number;
+  height: number;
+  /** Bytes of the full PNG blob. */
+  size: number;
+  fov: number;
+  exposureEv: number;
+  hour: number;
+  filter: string;
+  shutter: number;
+  hideCar: boolean;
+}
+
+export interface GalleryShot extends GalleryMeta {
+  blob: Blob;
+  thumb: Blob;
+}
+
+const GALLERY_DB = 'rallye-gallery';
+const GALLERY_VERSION = 1;
+const GALLERY_META = 'meta';
+const GALLERY_FILES = 'files';
+
+interface GalleryFile { id: string; blob: Blob; thumb: Blob; }
+
+function openGalleryDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(GALLERY_DB, GALLERY_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(GALLERY_META)) db.createObjectStore(GALLERY_META, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(GALLERY_FILES)) db.createObjectStore(GALLERY_FILES, { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Oldest-first ids to remove so that adding a shot of `incomingSize` bytes keeps
+ * the library within count and byte caps. Pure for unit tests.
+ */
+export function selectGalleryEvictions(metas: readonly Pick<GalleryMeta, 'id' | 'date' | 'size'>[], incomingSize: number, maxShots = MAX_GALLERY_SHOTS, maxBytes = MAX_GALLERY_BYTES): string[] {
+  const old = metas.slice().sort((a, b) => a.date - b.date);
+  const removed: string[] = [];
+  let count = old.length;
+  let bytes = old.reduce((a, m) => a + Math.max(0, m.size || 0), 0);
+  let i = 0;
+  while (i < old.length && (count + 1 > maxShots || bytes + incomingSize > maxBytes)) {
+    const m = old[i++];
+    removed.push(m.id);
+    count--;
+    bytes -= Math.max(0, m.size || 0);
+  }
+  return removed;
+}
+
+/** Saved photo metadata, newest first. Never rejects. */
+export async function listGalleryMetas(): Promise<GalleryMeta[]> {
+  try {
+    const db = await openGalleryDb();
+    const all = await new Promise<GalleryMeta[]>((resolve) => {
+      const tx = db.transaction(GALLERY_META, 'readonly');
+      const req = tx.objectStore(GALLERY_META).getAll();
+      req.onsuccess = () => resolve((req.result as GalleryMeta[]) ?? []);
+      req.onerror = () => resolve([]);
+    });
+    return all.filter(m => m && typeof m.id === 'string' && typeof m.date === 'number')
+      .sort((a, b) => b.date - a.date);
+  } catch { return []; }
+}
+
+/** Load one full shot with its PNG and thumbnail blobs. */
+export async function loadGalleryShot(id: string): Promise<GalleryShot | null> {
+  try {
+    const db = await openGalleryDb();
+    return await new Promise<GalleryShot | null>((resolve) => {
+      const tx = db.transaction([GALLERY_META, GALLERY_FILES], 'readonly');
+      const metaReq = tx.objectStore(GALLERY_META).get(id);
+      const fileReq = tx.objectStore(GALLERY_FILES).get(id);
+      tx.oncomplete = () => {
+        const meta = metaReq.result as GalleryMeta | undefined;
+        const file = fileReq.result as GalleryFile | undefined;
+        if (meta && file?.blob) resolve({ ...meta, blob: file.blob, thumb: file.thumb ?? file.blob });
+        else resolve(null);
+      };
+      tx.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+    });
+  } catch { return null; }
+}
+
+/** Store a shot, evicting oldest entries to stay within caps. Returns stored meta or null. */
+export async function addGalleryShot(shot: GalleryShot, maxShots = MAX_GALLERY_SHOTS, maxBytes = MAX_GALLERY_BYTES): Promise<GalleryMeta | null> {
+  if (!(shot.size > 0) || shot.size > maxBytes) return null;
+  try {
+    const metas = await listGalleryMetas();
+    const evict = selectGalleryEvictions(metas, shot.size, maxShots, maxBytes);
+    const { blob, thumb, ...meta } = shot;
+    const db = await openGalleryDb();
+    const ok = await new Promise<boolean>((resolve) => {
+      const tx = db.transaction([GALLERY_META, GALLERY_FILES], 'readwrite');
+      const metaStore = tx.objectStore(GALLERY_META);
+      const fileStore = tx.objectStore(GALLERY_FILES);
+      for (const id of evict) { metaStore.delete(id); fileStore.delete(id); }
+      metaStore.put(meta);
+      fileStore.put({ id: shot.id, blob, thumb } satisfies GalleryFile);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+    return ok ? meta : null;
+  } catch { return null; }
+}
+
+export async function deleteGalleryShot(id: string): Promise<boolean> {
+  try {
+    const db = await openGalleryDb();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction([GALLERY_META, GALLERY_FILES], 'readwrite');
+      tx.objectStore(GALLERY_META).delete(id);
+      tx.objectStore(GALLERY_FILES).delete(id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch { return false; }
+}
+
+export async function clearGallery(): Promise<boolean> {
+  try {
+    const db = await openGalleryDb();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction([GALLERY_META, GALLERY_FILES], 'readwrite');
+      tx.objectStore(GALLERY_META).clear();
+      tx.objectStore(GALLERY_FILES).clear();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch { return false; }
+}
+
 export type { LiveryDef };

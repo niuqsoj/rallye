@@ -16,7 +16,10 @@ export class InputManager {
   gamepadHaptics = false;
   padName = '';
   private prevPadButtons: boolean[] = [];
+  private padEdges = new Set<number>();
+  private padDown: boolean[] = [];
   private padPause = false;
+  private testPad: Gamepad | null = null;
   private rumbleTimer = 0;
   private rumbleStrong = 0;
   private rumbleWeak = 0;
@@ -58,7 +61,11 @@ export class InputManager {
     this.gamepadHaptics = false;
   }
 
+  /** Test-only injection point for controller automation; pass null to return to real pads. */
+  setTestPad(pad: Gamepad | null) { this.testPad = pad; this.prevPadButtons = []; this.padEdges.clear(); this.padDown = []; }
+
   private getPad(): Gamepad | null {
+    if (this.testPad) return this.testPad;
     const pads = navigator.getGamepads?.() ?? [];
     for (const p of pads) if (p && p.connected) return p;
     return null;
@@ -132,6 +139,7 @@ export class InputManager {
     if (!pad) {
       this.gamepadConnected = false; this.gamepadHaptics = false;
       this.rumbleTimer = 0; this.rumbleStrong = 0; this.rumbleWeak = 0; this.rumbleOn = false;
+      this.padEdges.clear(); this.padDown = [];
       return;
     }
     this.gamepadConnected = true; this.padName = pad.id;
@@ -143,9 +151,36 @@ export class InputManager {
     if (pressed(3)) { this.edges.add('GamepadCamera'); }
     if (pressed(8)) { this.edges.add('GamepadReset'); }
     if (pressed(0)) { this.edges.add('GamepadHandbrakeDown'); }
-    if (pressed(0)) { /* handbrake */ }
-    this.prevPadButtons = pad.buttons.map(b => b.pressed);
+    this.padEdges.clear();
+    const n = Math.max(pad.buttons.length, prev.length);
+    for (let i = 0; i < n; i++) if (btn(i) && !prev[i]) this.padEdges.add(i);
+    this.padDown = Array.from({ length: n }, (_, i) => btn(i));
+    this.prevPadButtons = this.padDown.slice();
     // Menu shortcut: start resumes/pauses via edge even when not capturing.
+  }
+
+  /** Consume a controller button edge (standard mapping indices). */
+  consumePadButton(index: number): boolean {
+    if (!this.padEdges.has(index)) return false;
+    this.padEdges.delete(index);
+    return true;
+  }
+
+  /** True while a controller button is held (standard mapping indices). */
+  padButtonDown(index: number): boolean {
+    return !!this.padDown[index];
+  }
+
+  /** Left stick vector for menu navigation (deadzone applied by the caller). */
+  padLeftStick(): { x: number; y: number } {
+    const pad = this.getPad();
+    return { x: pad?.axes[0] ?? 0, y: pad?.axes[1] ?? 0 };
+  }
+
+  /** Right stick vector for controller look in Photo Mode. */
+  padRightStick(): { x: number; y: number } {
+    const pad = this.getPad();
+    return { x: pad?.axes[2] ?? 0, y: pad?.axes[3] ?? 0 };
   }
 
   isDown(code: string) { return this.down.has(code); }

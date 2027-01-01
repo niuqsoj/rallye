@@ -338,69 +338,88 @@ function buildTerrainMesh(track: Track): StaticMeshData {
 /** Lateral columns in multiples of halfWidth: ragged outer shoulders + road core. */
 export const ROAD_COLS = [-2.35, -1.85, -1.48, -1.18, -1.0, -0.67, -0.33, 0, 0.33, 0.67, 1.0, 1.18, 1.48, 1.85, 2.35] as const;
 
+/** Longitudinal rows per 1 m track sample (0.5 m road mesh resolution for bumps). */
+export const ROAD_SUBDIV = 2;
+
 function buildRoadMesh(track: Track): StaticMeshData {
   const ss = track.samples;
   const N = ss.length;
   const colsF = ROAD_COLS;
   const C = colsF.length;
+  const rows = (N - 1) * ROAD_SUBDIV + 1;
   const outerMax = 2.35;
   const outerNormal: [number, number, number] = [0, 1, 0];
+  const bumpN: [number, number, number] = [0, 1, 0];
   const edgeSeed = track.def.seed & 0xffff;
-  const verts = new Float32Array(N * C * 8);
-  const idx = new Uint32Array((N - 1) * (C - 1) * 6);
+  const verts = new Float32Array(rows * C * 8);
+  const idx = new Uint32Array((rows - 1) * (C - 1) * 6);
   let p = 0;
-  for (let i = 0; i < N; i++) {
-    const s = ss[i];
-    const tb = Math.tan(s.bank);
+  for (let row = 0; row < rows; row++) {
+    const fi = row / ROAD_SUBDIV;
+    const i0 = Math.min(N - 2, Math.floor(fi));
+    const fr = fi - i0;
+    const a = ss[i0], b = ss[i0 + 1];
+    const s = lerp(a.s, b.s, fr);
+    const cx = lerp(a.x, b.x, fr), cy = lerp(a.y, b.y, fr), cz = lerp(a.z, b.z, fr);
+    let rx = lerp(a.rx, b.rx, fr), rz = lerp(a.rz, b.rz, fr);
+    const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+    let hfx = lerp(a.fx, b.fx, fr), hfz = lerp(a.fz, b.fz, fr);
+    const hfl = Math.hypot(hfx, hfz) || 1; hfx /= hfl; hfz /= hfl;
+    const hw = lerp(a.halfWidth, b.halfWidth, fr);
+    const bank = lerp(a.bank, b.bank, fr);
+    const tb = Math.tan(bank);
+    let nx0 = lerp(a.nx, b.nx, fr), ny0 = lerp(a.ny, b.ny, fr), nz0 = lerp(a.nz, b.nz, fr);
+    const nl0 = Math.hypot(nx0, ny0, nz0) || 1; nx0 /= nl0; ny0 /= nl0; nz0 /= nl0;
     for (let c = 0; c < C; c++) {
       const cf = colsF[c];
       const au = Math.abs(cf);
       let x: number, z: number, y: number, nx: number, ny: number, nz: number;
       if (au <= 1.0001) {
-        // Road core stays exactly on the banked road plane (matches physics).
-        const lat = cf * s.halfWidth;
-        x = s.x + s.rx * lat;
-        z = s.z + s.rz * lat;
-        y = s.y + lat * tb;
-        nx = s.nx; ny = s.ny; nz = s.nz;
+        // Road core: banked plane + deterministic bump field shared with physics.
+        const lat = cf * hw;
+        x = cx + rx * lat;
+        z = cz + rz * lat;
+        y = cy + lat * tb + track.roadBump(s, lat, hw);
+        track.roadNormalWithBump(s, lat, hw, hfx, hfz, rx, rz, nx0, ny0, nz0, bumpN);
+        nx = bumpN[0]; ny = bumpN[1]; nz = bumpN[2];
       } else {
         const side = cf < 0 ? -1 : 1;
         const t = clamp((au - 1) / (outerMax - 1), 0, 1);
         // Low-frequency bulge + mid/fine erosion makes the shoulder width wander
         // irregularly along both sides of the road instead of forming a straight edge.
-        const n1 = valueNoise2(s.s * 0.052, side * 3.7 + 1.3, edgeSeed) - 0.5;
-        const n2 = valueNoise2(s.s * 0.155, side * 8.1 + 4.9, edgeSeed + 17) - 0.5;
-        const n3 = valueNoise2(s.s * 0.43, side * 14.3 + 9.1, edgeSeed + 41) - 0.5;
-        const jag = (n1 * 0.9 + n2 * 0.45 + n3 * 0.2) * t * s.halfWidth * 0.62;
-        const lat = cf * s.halfWidth + side * jag;
-        x = s.x + s.rx * lat;
-        z = s.z + s.rz * lat;
+        const n1 = valueNoise2(s * 0.052, side * 3.7 + 1.3, edgeSeed) - 0.5;
+        const n2 = valueNoise2(s * 0.155, side * 8.1 + 4.9, edgeSeed + 17) - 0.5;
+        const n3 = valueNoise2(s * 0.43, side * 14.3 + 9.1, edgeSeed + 41) - 0.5;
+        const jag = (n1 * 0.9 + n2 * 0.45 + n3 * 0.2) * t * hw * 0.62;
+        const lat = cf * hw + side * jag;
+        x = cx + rx * lat;
+        z = cz + rz * lat;
         const th = track.heightAt(x, z);
         track.terrainNormal(x, z, outerNormal);
-        const roadY = s.y + lat * tb;
+        const roadY = cy + lat * tb;
         // Blend down from road crown toward the terrain, then dip the outer skirt
         // below the heightfield so terrain pokes through irregularly and hides the mesh edge.
         const blend = smoothstep(0, 1, clamp(t / 0.74, 0, 1));
         let yy = lerp(roadY, th + 0.015, blend);
         const lip = smoothstep(0.38, 1, t);
-        const dipNoise = valueNoise2(s.s * 0.33, side * 5.2 + 3.4, edgeSeed + 73);
+        const dipNoise = valueNoise2(s * 0.33, side * 5.2 + 3.4, edgeSeed + 73);
         yy -= lip * (0.055 + 0.18 * dipNoise);
-        yy += (valueNoise2(s.s * 0.62, au * 3.1 + side * 6.4, edgeSeed + 11) - 0.5) * 0.085 * t * (1 - lip * 0.55);
+        yy += (valueNoise2(s * 0.62, au * 3.1 + side * 6.4, edgeSeed + 11) - 0.5) * 0.085 * t * (1 - lip * 0.55);
         y = yy;
         const nb = smoothstep(0, 0.8, t);
-        nx = lerp(s.nx, outerNormal[0], nb);
-        ny = lerp(s.ny, outerNormal[1], nb);
-        nz = lerp(s.nz, outerNormal[2], nb);
+        nx = lerp(nx0, outerNormal[0], nb);
+        ny = lerp(ny0, outerNormal[1], nb);
+        nz = lerp(nz0, outerNormal[2], nb);
         const nl = Math.hypot(nx, ny, nz) || 1;
         nx /= nl; ny /= nl; nz /= nl;
       }
       verts[p++] = x; verts[p++] = y; verts[p++] = z;
       verts[p++] = nx; verts[p++] = ny; verts[p++] = nz;
-      verts[p++] = cf; verts[p++] = s.s;
+      verts[p++] = cf; verts[p++] = s;
     }
   }
   let q = 0;
-  for (let i = 0; i < N - 1; i++) {
+  for (let i = 0; i < rows - 1; i++) {
     for (let c = 0; c < C - 1; c++) {
       const a = i * C + c, b = a + 1, d = a + C, e = d + 1;
       // winding: need upward-facing (CCW when seen from above); columns go left->right, rows forward
@@ -411,9 +430,109 @@ function buildRoadMesh(track: Track): StaticMeshData {
   return { vertices: verts, indices: idx };
 }
 
-// ---------------------------------------------------------------------------
-// World generation
-// ---------------------------------------------------------------------------
+function mergeStatic(a: StaticMeshData, b: StaticMeshData): StaticMeshData {
+  const vertices = new Float32Array(a.vertices.length + b.vertices.length);
+  vertices.set(a.vertices); vertices.set(b.vertices, a.vertices.length);
+  const baseVerts = a.vertices.length / 8;
+  const indices = new Uint32Array(a.indices.length + b.indices.length);
+  indices.set(a.indices);
+  for (let i = 0; i < b.indices.length; i++) indices[a.indices.length + i] = b.indices[i] + baseVerts;
+  return { vertices, indices };
+}
+
+/**
+ * Rocky hill over the Alpine tunnel, emitted as extra terrain-shader geometry
+ * (same vertex layout) so it gets the terrain textures, cliff shading and shadows
+ * without touching the heightfield around the driving surface.
+ */
+function buildTunnelMound(track: Track): StaticMeshData {
+  const tun = track.tunnel!;
+  const ss = track.samples;
+  const seed = (track.def.seed ^ 0x51f0) & 0xffff;
+  const stations: number[] = [];
+  for (let s = tun.startS + 0.3; s < tun.endS - 0.3; s += 3) stations.push(s);
+  stations.push(tun.endS - 0.3);
+  const rows = stations.length, cols = 23;
+  const pos = new Float32Array(rows * cols * 3);
+  const sampleFrame = (s: number) => {
+    const f = clamp(s, 0, ss.length - 1.0001);
+    const i0 = Math.floor(f), t = f - i0;
+    const a = ss[i0], b = ss[Math.min(ss.length - 1, i0 + 1)];
+    const cx = lerp(a.x, b.x, t), cy = lerp(a.y, b.y, t), cz = lerp(a.z, b.z, t);
+    let rx = lerp(a.rx, b.rx, t), rz = lerp(a.rz, b.rz, t);
+    const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+    return { x: cx, y: cy, z: cz, rx, rz, hw: lerp(a.halfWidth, b.halfWidth, t) };
+  };
+  for (let i = 0; i < rows; i++) {
+    const s = stations[i];
+    const f = sampleFrame(s);
+    const d = Math.min(s - tun.startS, tun.endS - s);
+    const grow = smoothstep(0, 22, d);
+    const Wout = f.hw + tun.wallOffset + tun.wallThickness;
+    const Wportal = Wout + 1.0;
+    const Wfull = f.hw + 27;
+    const und = (valueNoise2(s * 0.055, 11.3, seed) - 0.5) * 2.2 * grow + (valueNoise2(s * 0.16, 4.7, seed + 7) - 0.5) * 0.8;
+    const Wloc = lerp(Wportal, Wfull, grow) + (valueNoise2(s * 0.07, 2.9, seed + 3) - 0.5) * 3.2 * grow;
+    const baseY = f.y - 0.6;
+    const H = lerp(7.5, 12.0, grow) + und;
+    const outerRy = tun.archRise + tun.wallThickness;
+    for (let j = 0; j < cols; j++) {
+      const u = -1 + (2 * j) / (cols - 1);
+      const au = Math.abs(u);
+      const lat = u * Wloc;
+      const x = f.x + f.rx * lat, z = f.z + f.rz * lat;
+      const alLat = Math.abs(lat);
+      let yy = baseY + H * Math.pow(Math.max(0, 1 - Math.pow(au, 2.4)), 0.62);
+      if (alLat <= Wout + 0.25) {
+        const t = Math.min(1, alLat / Wout);
+        const outerArch = f.y + tun.springHeight + outerRy * Math.sqrt(Math.max(0, 1 - t * t));
+        yy = Math.max(yy, outerArch + 0.75);
+      }
+      // Crags on the exposed hillside, kept clear of the tunnel shell corridor.
+      const crag = (fbm2(s * 0.11 + u * 2.3, u * 3.1 + 4.2, 2, seed + 13) - 0.5) * (0.35 + 1.5 * grow) * (1 - smoothstep(0.78, 1.0, au));
+      yy += crag * (alLat > Wout + 0.6 ? 1 : 0.25);
+      if (alLat <= Wout + 0.25) {
+        const t = Math.min(1, alLat / Wout);
+        yy = Math.max(yy, f.y + tun.springHeight + outerRy * Math.sqrt(Math.max(0, 1 - t * t)) + 0.75);
+      }
+      // Skirt into the real terrain at the outer edge.
+      const th = track.heightAt(x, z);
+      yy = lerp(yy, th - 0.35, smoothstep(0.84, 1.0, au));
+      const o = (i * cols + j) * 3;
+      pos[o] = x; pos[o + 1] = yy; pos[o + 2] = z;
+    }
+  }
+  const verts = new Float32Array(rows * cols * 8);
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
+      const j0 = Math.max(0, j - 1), j1 = Math.min(cols - 1, j + 1);
+      const a = (i1 * cols + j) * 3, b = (i0 * cols + j) * 3;
+      const c = (i * cols + j1) * 3, d = (i * cols + j0) * 3;
+      const ax = pos[a] - pos[b], ay = pos[a + 1] - pos[b + 1], az = pos[a + 2] - pos[b + 2];
+      const bx = pos[c] - pos[d], by = pos[c + 1] - pos[d + 1], bz = pos[c + 2] - pos[d + 2];
+      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      const p = (i * cols + j) * 3;
+      const o = (i * cols + j) * 8;
+      verts[o] = pos[p]; verts[o + 1] = pos[p + 1]; verts[o + 2] = pos[p + 2];
+      verts[o + 3] = nx; verts[o + 4] = ny; verts[o + 5] = nz;
+      verts[o + 6] = pos[p]; verts[o + 7] = pos[p + 2];
+    }
+  }
+  const indices = new Uint32Array((rows - 1) * (cols - 1) * 6);
+  let q = 0;
+  for (let i = 0; i < rows - 1; i++) {
+    for (let j = 0; j < cols - 1; j++) {
+      const a = i * cols + j, b = a + 1, c = a + cols, d = c + 1;
+      indices[q++] = a; indices[q++] = c; indices[q++] = b;
+      indices[q++] = b; indices[q++] = c; indices[q++] = d;
+    }
+  }
+  return { vertices: verts, indices };
+}
 
 const SPONSORS: [string, string, string][] = [
   ['RALLYE', 'AIGLE PNEUS', 'NORD FUEL'],
@@ -429,7 +548,8 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
   const banners = new MeshBuilder();
   const instances: InstanceSet[] = [];
 
-  const terrain = buildTerrainMesh(track);
+  const terrainBase = buildTerrainMesh(track);
+  const terrain = track.tunnel ? mergeStatic(terrainBase, buildTunnelMound(track)) : terrainBase;
   const road = buildRoadMesh(track);
   const hwMinX = track.originX + 20, hwMaxX = track.originX + (track.cols - 1) * track.cell - 20;
   const hwMinZ = track.originZ + 20, hwMaxZ = track.originZ + (track.rows - 1) * track.cell - 20;
@@ -478,6 +598,7 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
       track.locate(x, z, undefined, loc);
       const absLat = Math.abs(loc.lateral);
       if (absLat < loc.halfWidth + 4.6 || absLat > opts.maxLat + 7) continue;
+      if (track.tunnel && loc.s > track.tunnel.startS - 4 && loc.s < track.tunnel.endS + 4 && absLat < 34) continue;
       const y = track.heightAt(x, z);
       // slope check
       const e = 2.0;
@@ -539,6 +660,7 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
       track.locate(x, z, undefined, loc);
       const absLat = Math.abs(loc.lateral);
       if (absLat < loc.halfWidth + 2.7 || absLat > 20) continue;
+      if (track.tunnel && loc.s > track.tunnel.startS - 3 && loc.s < track.tunnel.endS + 3 && absLat < 33) continue;
       const e = 1.5;
       const slope = Math.abs(track.heightAt(x + e, z) - track.heightAt(x - e, z)) + Math.abs(track.heightAt(x, z + e) - track.heightAt(x, z - e));
       if (slope > e * 1.15) continue;
@@ -577,7 +699,125 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
     return [p.x + p.rx * lat, p.y + lat * Math.tan(p.bank) + lift, p.z + p.rz * lat];
   };
 
+  // ---------------- Alpine tunnel: lining, portals, lamps and reflectors ----------------
+  const T = track.tunnel;
+  if (T && def.id === 'alpine') {
+    const seedT = (def.seed ^ 0x7a1e1) & 0xffff;
+    const frameAt = (s: number) => {
+      const q = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 0, rx: 0, rz: 0, nx: 0, ny: 1, nz: 0, halfWidth: 3.5, k: 0 };
+      track.centerAt(clamp(s, 0, track.length), q);
+      const fl = Math.hypot(q.fx, q.fz) || 1;
+      const rl = Math.hypot(q.rx, q.rz) || 1;
+      return { x: q.x, y: q.y, z: q.z, fx: q.fx / fl, fz: q.fz / fl, rx: q.rx / rl, rz: q.rz / rl, hw: q.halfWidth };
+    };
+    type Frm = ReturnType<typeof frameAt>;
+    const tp = (f: Frm, lat: number, yRel: number): V3 => [f.x + f.rx * lat, f.y + yRel, f.z + f.rz * lat];
+    const ARC = 10;
+    const prof = (f: Frm, W: number, spring: number, rise: number, base: number) => {
+      const pts: { lat: number; y: number }[] = [{ lat: -W, y: base }];
+      for (let j = 0; j <= ARC; j++) {
+        const a = Math.PI - (Math.PI * j) / ARC;
+        pts.push({ lat: Math.cos(a) * W, y: spring + Math.sin(a) * rise });
+      }
+      pts.push({ lat: W, y: base });
+      return pts;
+    };
+    const stationS: number[] = [];
+    for (let s = T.startS; s < T.endS - 0.01; s += 2.5) stationS.push(s);
+    stationS.push(T.endS);
+    const W_in = (f: Frm) => f.hw + T.wallOffset;
+    const lining = stationS.map(s => {
+      const f = frameAt(s);
+      return { f, pts: prof(f, W_in(f), T.springHeight, T.archRise, -0.8) };
+    });
+    for (let i = 0; i < lining.length - 1; i++) {
+      const A = lining[i], B = lining[i + 1];
+      for (let k = 0; k < A.pts.length - 1; k++) {
+        const p0 = tp(A.f, A.pts[k].lat, A.pts[k].y);
+        const p1 = tp(A.f, A.pts[k + 1].lat, A.pts[k + 1].y);
+        const p2 = tp(B.f, B.pts[k + 1].lat, B.pts[k + 1].y);
+        const p3 = tp(B.f, B.pts[k].lat, B.pts[k].y);
+        const isWall = k === 0 || k === A.pts.length - 2;
+        const rib = Math.floor(i / 7) % 2 === 0 ? 1.0 : 0.93;
+        const shade = (isWall ? 0.8 : 0.92) * rib * (0.93 + 0.1 * valueNoise2(i * 0.25, k * 0.5, seedT));
+        const baseC: [number, number, number] = isWall ? [0.24, 0.23, 0.21] : [0.31, 0.3, 0.28];
+        const col: [number, number, number] = [baseC[0] * shade, baseC[1] * shade, baseC[2] * shade];
+        world.quad(p0, p1, p2, p3, col, 0.9, 0, 0);
+      }
+      for (const side of [-1, 1] as const) {
+        const wA = W_in(A.f), wB = W_in(B.f);
+        const inA = side * (wA - 0.36), inB = side * (wB - 0.36), outA = side * wA, outB = side * wB;
+        const topY = 0.24, botY = -0.05;
+        const colK: [number, number, number] = [0.36, 0.34, 0.31];
+        world.quad(tp(A.f, inA, topY), tp(A.f, outA, topY), tp(B.f, outB, topY), tp(B.f, inB, topY), colK, 0.86, 0, 0);
+        world.quad(tp(A.f, inA, topY), tp(B.f, inB, topY), tp(B.f, inB, botY), tp(A.f, inA, botY), [colK[0] * 0.8, colK[1] * 0.8, colK[2] * 0.8], 0.88, 0, 0);
+      }
+    }
+    // Portal canopies + facade rings (both ends)
+    const outerProf = (f: Frm, base: number) => prof(f, f.hw + T.wallOffset + T.wallThickness, T.springHeight + 0.15, T.archRise + T.wallThickness, base);
+    for (const atStart of [true, false]) {
+      const portalS = atStart ? T.startS : T.endS;
+      const innerEndS = atStart ? T.coreStartS + 3.5 : T.coreEndS - 3.5;
+      const s0 = atStart ? portalS : innerEndS;
+      const s1 = atStart ? innerEndS : portalS;
+      const steps = Math.max(2, Math.ceil((s1 - s0) / 2));
+      const ring: { f: Frm; pts: { lat: number; y: number }[] }[] = [];
+      for (let q = 0; q <= steps; q++) {
+        const s = s0 + ((s1 - s0) * q) / steps;
+        const f = frameAt(s);
+        ring.push({ f, pts: outerProf(f, -0.8) });
+      }
+      for (let q = 0; q < ring.length - 1; q++) {
+        const A = ring[q], B = ring[q + 1];
+        for (let k = 0; k < A.pts.length - 1; k++) {
+          const shade = 0.9 + 0.12 * valueNoise2(q * 0.35, k * 0.6, seedT + 3);
+          const col: [number, number, number] = [0.38 * shade, 0.36 * shade, 0.33 * shade];
+          world.quad(tp(A.f, A.pts[k].lat, A.pts[k].y), tp(A.f, A.pts[k + 1].lat, A.pts[k + 1].y), tp(B.f, B.pts[k + 1].lat, B.pts[k + 1].y), tp(B.f, B.pts[k].lat, B.pts[k].y), col, 0.88, 0, 0.35);
+        }
+      }
+      const pf = frameAt(portalS);
+      const pin = prof(pf, W_in(pf), T.springHeight, T.archRise, -0.8);
+      const pout = outerProf(pf, -0.8);
+      for (let k = 0; k < pin.length - 1; k++) {
+        const block = (k + (atStart ? 0 : 1)) % 2 === 0 ? 1.0 : 0.84;
+        const shade = block * (0.92 + 0.12 * valueNoise2(k * 0.9, atStart ? 2.1 : 9.4, seedT + 9));
+        const col: [number, number, number] = [0.38 * shade, 0.36 * shade, 0.33 * shade];
+        const a0 = tp(pf, pin[k].lat, pin[k].y), a1 = tp(pf, pin[k + 1].lat, pin[k + 1].y);
+        const b0 = tp(pf, pout[k].lat, pout[k].y), b1 = tp(pf, pout[k + 1].lat, pout[k + 1].y);
+        world.quad(a0, a1, b1, b0, col, 0.92, 0, 0.4);
+      }
+      const yaw = Math.atan2(pf.fx, pf.fz);
+      const outDir = atStart ? -1 : 1;
+      for (const side of [-1, 1] as const) {
+        const wOut = pf.hw + T.wallOffset + T.wallThickness;
+        const lat = side * (wOut + 2.9);
+        const cx = pf.x + pf.rx * lat + pf.fx * outDir * 0.35;
+        const cz = pf.z + pf.rz * lat + pf.fz * outDir * 0.35;
+        world.box([cx, pf.y + 0.62, cz], 5.8, 2.25, 0.95, [0.29, 0.28, 0.26], { yaw, rough: 0.93, snow: 0.55, topColor: [0.34, 0.33, 0.3] });
+      }
+    }
+    // Ceiling lamp fixtures
+    for (const lamp of T.lamps) {
+      const f = frameAt(lamp.s);
+      const apex = T.springHeight + T.archRise;
+      const yaw = Math.atan2(f.fx, f.fz);
+      world.box([f.x, f.y + apex - 0.28, f.z], 0.95, 0.2, 0.46, [0.08, 0.075, 0.06], { yaw, rough: 0.6, metal: 0.35, snow: 0 });
+      world.box([f.x, f.y + apex - 0.4, f.z], 0.68, 0.07, 0.3, [1.0, 0.83, 0.56], { yaw, rough: 0.3, snow: 0, emissive: 2.0 });
+    }
+    // Amber reflector plates along both walls
+    for (let s = T.coreStartS + 3; s <= T.coreEndS - 3; s += 12) {
+      const f = frameAt(s);
+      const yaw = Math.atan2(f.fx, f.fz);
+      const W = W_in(f);
+      for (const side of [-1, 1] as const) {
+        const lat = side * (W - 0.04);
+        world.box([f.x + f.rx * lat, f.y + 1.42, f.z + f.rz * lat], 0.06, 0.24, 0.38, [1.0, 0.6, 0.14], { yaw, rough: 0.45, snow: 0, emissive: 0.65 });
+      }
+    }
+  }
+
   for (const span of track.barriers) {
+    if (span.tunnel) continue;
     const side = span.side;
     if (span.kind === 'rail') {
       const col: [number, number, number] = [0.5, 0.53, 0.57];
@@ -769,6 +1009,7 @@ export function generateWorld(track: Track, def: StageDef, labels: WorldLabels):
   addEndCrowd(track.finishS - 54, track.finishS + 14);
 
   for (const span of track.barriers) {
+    if (span.tunnel) continue;
     const len = span.endS - span.startS;
     if (len < 6) continue;
     const seed = (def.seed & 0xffff) ^ 0x3311;

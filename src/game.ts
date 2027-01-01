@@ -21,6 +21,7 @@ import { SoundEngine, type AudioState } from './audio';
 import { createRumbleMemory, updateRumble, type RumbleMemory, type RumbleTargets } from './rumble';
 import { createWindshieldState, tickWindshield, addWindshieldImpact, type WindshieldState } from './windshield';
 import { weatherProfile, createWiperState, updateWipers, type WiperState } from './wipers';
+import { createSkidState, clearSkidState, resetSkidTrail, updateSkidMarks } from './skidmarks';
 import { GameUI } from './ui';
 import {
   stageMedal, isNewBestTime, champTarget, championshipFinalMedal, cloneChampionship,
@@ -32,9 +33,17 @@ import {
   loadSettings, saveSettings, loadRecords, saveRecords, recKey, loadChampionship, saveChampionship,
   loadChampBest, saveChampBest, getGhost, putGhost, resolveLang, saveBestGhost, listGhostRuns, addImportedGhost,
   removeGhostRun, resolveGhostPick, ghostRunFits,
+  listGalleryMetas, loadGalleryShot, addGalleryShot, deleteGalleryShot, clearGallery,
+  MAX_GALLERY_SHOTS, MAX_GALLERY_BYTES,
   type Settings, type Records, type ChampionshipProgress, type ChampBest, type GhostRecord, type GhostRun, type LangSetting, type CameraSetting,
+  type GalleryMeta, type GalleryShot,
 } from './storage';
 import { encodeGhostCode, decodeGhostCode, GhostCodeError, type GhostCodeErrorCode } from './ghostCode';
+import {
+  PHOTO_FILTERS, DEFAULT_PHOTO_SETTINGS, clampPhotoSettings, photoEnv, clamp as clampPhoto,
+  PHOTO_EXPOSURE_MIN, PHOTO_EXPOSURE_MAX, PHOTO_FOCUS_MIN, PHOTO_FOCUS_MAX,
+  type PhotoSettings,
+} from './photo';
 
 const FIXED_DT = 1 / 120;
 const COUNTDOWN = 3.9;
@@ -42,6 +51,11 @@ const MAX_PARTICLES = 1400;
 
 export interface PhotoState {
   active: boolean; hideUI: boolean; pos: V3; yaw: number; pitch: number; fovDeg: number; savedT: number; dragging: boolean; frozenTime: number;
+  /** Photo-only look settings (exposure, photo clock, filter, lens effects, hide car). */
+  look: PhotoSettings;
+  /** Camera-to-subject distance and motion captured when Photo Mode opened. */
+  subjectDist: number; motionSpeed: number; motionDir: V3;
+  captureBusy: boolean;
 }
 
 export interface RecapState {
@@ -69,9 +83,9 @@ export interface RaceState {
   coastT: number;
   splitIndex: number;
   splitTimes: number[];
-  splitPopupT: number;
-  splitPopupText: string;
-  splitPopupCls: 'good' | 'bad' | 'neutral';
+  /** Delta shown next to the timer at the last checkpoint (persists until the next one). */
+  splitDeltaText: string;
+  splitDeltaCls: 'good' | 'bad' | 'neutral';
   recording: number[];
   recTimer: number;
   ghostRec: GhostRecord | null;
@@ -153,6 +167,7 @@ export class Game {
   private menuT = 0;
   private currentCamera: CameraState | null = null;
   private finishLampStart: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
+  readonly skid = createSkidState();
   private lastAlpha = 0;
   simAccum = 0;
   lastRumble: RumbleTargets = { strong: 0, weak: 0 };
@@ -164,8 +179,22 @@ export class Game {
   autoDriveSpeed = 1;
 
   // photo
-  photo: PhotoState = { active: false, hideUI: false, pos: [0, 2, 0], yaw: 0, pitch: 0, fovDeg: 60, savedT: 0, dragging: false, frozenTime: 0 };
+  photo: PhotoState = {
+    active: false, hideUI: false, pos: [0, 2, 0], yaw: 0, pitch: 0, fovDeg: 60, savedT: 0, dragging: false, frozenTime: 0,
+    look: { ...DEFAULT_PHOTO_SETTINGS }, subjectDist: 8, motionSpeed: 0, motionDir: [0, 0, 1], captureBusy: false,
+  };
   lastCaptureDataUrl: string | null = null;
+
+  // gallery (IndexedDB stored PNG shots)
+  galleryOpen = false;
+  gallery: GalleryMeta[] = [];
+  galleryThumbs: Record<string, string> = {};
+  galleryViewId: string | null = null;
+  galleryViewMeta: GalleryMeta | null = null;
+  galleryConfirm: 'clear' | 'delete' | null = null;
+  galleryBusy = false;
+  private galleryViewUrl: string | null = null;
+  private galleryThumbUrls: string[] = [];
 
   // perf / dynamic res
   private frameRing: number[] = [];
@@ -223,7 +252,7 @@ export class Game {
   private freshRace(): RaceState {
     return {
       phase: 'countdown', elapsed: 0, countdownT: COUNTDOWN, countdownLast: 4, goT: 0, finished: false, finishTime: 0, coastT: 0,
-      splitIndex: 0, splitTimes: [], splitPopupT: 0, splitPopupText: '', splitPopupCls: 'neutral', recording: [], recTimer: 0,
+      splitIndex: 0, splitTimes: [], splitDeltaText: '', splitDeltaCls: 'neutral', recording: [], recTimer: 0,
       ghostRec: null, ghostSpin: 0, wheelSpin: [0, 0, 0, 0], resets: 0, dirt: 0.05,
       windshield: createWindshieldState(),
       wipers: createWiperState(),
@@ -237,6 +266,7 @@ export class Game {
     await nextPaint();
     await this.loadWorldForStage(this.selection.stage);
     await this.refreshGhostLibrary();
+    await this.refreshGalleryMeta();
     this.menuPose = null;
     this.refreshMenuPose();
     this.currentWorldId = this.selection.stage;
@@ -317,7 +347,8 @@ export class Game {
 
   // ------------------------------------------------------------------ navigation
   async goTitle() {
-    if (this.screen === 'title') return;
+    if (this.screen === 'title') { if (this.galleryOpen) this.closeGallery(); return; }
+    this.resetGalleryState();
     this.paused = false; this.photo.active = false; this.settingsOpen = false;
     this.recap = null; this.ghostDialog = null; this.lastReplay = null; this.replayRec = null;
     if (this.bestGhostSave) { await this.bestGhostSave; this.bestGhostSave = null; }
@@ -331,6 +362,7 @@ export class Game {
   }
 
   async openGarage(mode: ModeId) {
+    this.resetGalleryState();
     this.mode = mode;
     this.recap = null; this.ghostDialog = null; this.lastReplay = null; this.replayRec = null;
     if (this.bestGhostSave) { await this.bestGhostSave; this.bestGhostSave = null; }
@@ -400,6 +432,7 @@ export class Game {
 
   // ------------------------------------------------------------------ stage start
   async beginStage(stageId: StageId) {
+    this.resetGalleryState();
     this.screen = 'loading'; this.loadingStage = stageId; this.loadingMenu = false; this.paused = false; this.settingsOpen = false; this.photo.active = false;
     this.recap = null; this.ghostDialog = null; this.lastReplay = null; this.replayRec = null;
     if (this.bestGhostSave) { await this.bestGhostSave; this.bestGhostSave = null; }
@@ -424,6 +457,7 @@ export class Game {
     this.cam.baseFov = this.settings.fov; this.cam.shakeAmount = this.settings.shake * this.shakeScale(); this.cam.mode = this.settings.camera;
     this.particles.budget = QUALITY[this.settings.quality].particleBudget;
     this.particles.clear();
+    clearSkidState(this.skid);
     resetAutopilot(this.vehicle);
     this.race = this.freshRace();
     this.simAccum = 0;
@@ -468,6 +502,17 @@ export class Game {
     this.settingsOpen = true; this.fullscreenError = '';
     if (this.screen === 'race') { this.paused = true; this.input.setCapturing(false); }
     this.ui.render();
+  }
+
+  /** Controller B / gallery Escape: close the topmost layer without risking accidental quits. */
+  gamepadBack() {
+    if (this.galleryOpen) { this.galleryBack(); return; }
+    if (this.settingsOpen) { this.closeSettings(); return; }
+    if (this.ghostDialog) { this.ghostDialog = null; this.ui.render(); return; }
+    if (this.recap) { this.skipRecap(); return; }
+    if (this.photo.active) { this.exitPhoto(); return; }
+    if (this.screen === 'race' && this.paused) { this.setPaused(false); return; }
+    if (this.screen === 'garage' || this.screen === 'results') { void this.goTitle(); return; }
   }
 
   closeSettings() {
@@ -653,6 +698,7 @@ export class Game {
     v.resetToTrack(tr, clamp(v.s, tr.startS, tr.finishS - 10), 0);
     this.race.resets++;
     this.race.phase = this.race.phase === 'countdown' ? 'countdown' : 'racing';
+    resetSkidTrail(this.skid);
     this.pendingReplayReset = true;
     this.cam.reset(); resetAutopilot(v);
     this.audio.beep(330, 0.1, 0.1);
@@ -989,10 +1035,12 @@ export class Game {
   // ------------------------------------------------------------------ main tick
   tick(dt: number) {
     this.input.update();
+    this.ui.tickGamepadNav(dt);
     this.handleGlobalKeys();
     if (this.screen === 'error') return;
     if (this.photo.active) {
-      this.updatePhoto(dt);
+      // The gallery overlays Photo Mode; keep the camera frozen while browsing it.
+      if (!this.galleryOpen) this.updatePhoto(dt);
       this.stopRumble();
       this.audio.update(this.audioState());
       return;
@@ -1034,6 +1082,10 @@ export class Game {
     const input = this.input;
     // Fullscreen shortcut F works on every screen, including active driving.
     if (input.consume('KeyF')) { this.toggleFullscreen(); return; }
+    if (this.galleryOpen) {
+      if (input.consume('Escape')) { this.galleryBack(); }
+      return;
+    }
     if (this.recap) {
       if (input.consume('Escape') || input.consume('Enter') || input.consume('Space') || input.consume('GamepadPause')) this.skipRecap();
       return;
@@ -1183,14 +1235,21 @@ export class Game {
             const rec = this.records.best[recKey(this.selection.stage, this.selection.car)];
             if (rec && rec.splits && rec.splits[race.splitIndex] != null) {
               const d = tn - rec.splits[race.splitIndex];
-              this.ui.flashSplit(formatDelta(d), d <= 0 ? 'good' : 'bad');
-            } else this.ui.flashSplit(formatTime(tn), 'neutral');
+              this.ui.setSplitDelta(formatDelta(d), d < 0 ? 'good' : 'bad');
+            } else this.ui.setSplitDelta(formatTime(tn), 'neutral');
             if (this.replayRec) this.replayRec.addEvent((this.replayStep + 1) * FIXED_DT, 'split', race.splitIndex);
             race.splitIndex++;
           }
         }
         if (v.s >= tr.finishS && race.elapsed > 4) {
           race.finished = true; race.finishTime = race.elapsed; race.phase = 'coasting'; race.coastT = 1.7;
+          const bestRec = this.records.best[recKey(this.selection.stage, this.selection.car)];
+          if (bestRec && typeof bestRec.time === 'number') {
+            const d = race.finishTime - bestRec.time;
+            this.ui.setSplitDelta(formatDelta(d), d < 0 ? 'good' : 'bad');
+          } else {
+            this.ui.setSplitDelta('', 'neutral');
+          }
           this.audio.finishChime();
           this.audio.crowdCheer(1.0);
           if (v.gear < 0) { v.gear = 1; }
@@ -1219,6 +1278,9 @@ export class Game {
     // visual wheel spin accumulation (GLB order is FL, FR, RL, RR = physics FR, FL, RR, RL)
     const map = [1, 0, 3, 2];
     for (let i = 0; i < 4; i++) race.wheelSpin[i] += v.wheelOmega[map[i]] * dt;
+
+    // Tyre marks from per-wheel slip/contact telemetry (racing/coasting only).
+    if (race.phase === 'racing' || race.phase === 'coasting') updateSkidMarks(this.skid, tr, v.telemetry, v.wheelRadius);
 
     // Gamepad rumble: only off-road roughness and one pulse per barrier/tree impact
     // (on/off via Settings). On-road driving and landings stay silent.
@@ -1413,6 +1475,23 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ photo mode
+  private photoSubjectDistance(): number {
+    const v = this.vehicle;
+    if (!v) return this.photo.look.dofFocus;
+    const vp = v.visualPose(1);
+    const c = quatRotate(vp.q, [0, 0.62, 0]);
+    return Math.hypot(this.photo.pos[0] - (vp.p[0] + c[0]), this.photo.pos[1] - (vp.p[1] + c[1]), this.photo.pos[2] - (vp.p[2] + c[2]));
+  }
+
+  private defaultPhotoLook(): PhotoSettings {
+    const hour = this.timeOfDayFor(this.selection.stage) === 'night' ? 0 : 12;
+    return clampPhotoSettings({
+      ...DEFAULT_PHOTO_SETTINGS,
+      hour,
+      dofFocus: clampPhoto(this.photoSubjectDistance(), PHOTO_FOCUS_MIN, PHOTO_FOCUS_MAX),
+    });
+  }
+
   enterPhoto() {
     if (this.screen !== 'race' || !this.vehicle) return;
     const cam = this.currentCamera ?? this.cam.update(0.016, this.vehicle.visualPose(1), this.vehicle.telemetry, this.track!, 0, 0, this.cssW / this.cssH, CARS[this.selection.car].views);
@@ -1423,17 +1502,44 @@ export class Game {
     this.photo.pitch = Math.asin(clamp(cam.forward[1], -1, 1));
     this.photo.fovDeg = clamp(this.settings.fov, 24, 100);
     this.photo.frozenTime = this.timeAbs;
-    this.race.splitPopupT = 0;
+    // Capture the car's speed/direction at pause for the synthetic panning shutter.
+    const v = this.vehicle;
+    const sp = Math.abs(v.telemetry.speed);
+    this.photo.motionSpeed = sp > 0.4 ? sp : 0;
+    this.photo.motionDir = this.photo.motionSpeed > 0 ? v3norm(v.v) : quatRotate(v.q, [0, 0, 1]);
+    this.photo.subjectDist = this.photoSubjectDistance();
+    this.photo.look = this.defaultPhotoLook();
+    this.photo.captureBusy = false;
     this.input.setCapturing(true);
     this.ui.render();
   }
 
   exitPhoto() {
     if (!this.photo.active) return;
-    this.photo.active = false; this.photo.dragging = false; this.photo.hideUI = false;
+    this.photo.active = false; this.photo.dragging = false; this.photo.hideUI = false; this.photo.captureBusy = false;
+    this.resetGalleryState();
     this.paused = true;
     this.input.setCapturing(false);
     this.ui.render();
+  }
+
+  /** Update a photo-only look setting (clamped). Does not touch race settings or physics. */
+  setPhotoLook(patch: Partial<PhotoSettings>) {
+    if (!this.photo.active) return;
+    this.photo.look = clampPhotoSettings({ ...this.photo.look, ...patch });
+    this.ui.updatePhotoUI();
+  }
+
+  resetPhotoLook() {
+    if (!this.photo.active) return;
+    this.photo.look = this.defaultPhotoLook();
+    this.ui.updatePhotoUI();
+  }
+
+  focusPhotoOnCar() {
+    if (!this.photo.active) return;
+    this.photo.subjectDist = this.photoSubjectDistance();
+    this.setPhotoLook({ dof: true, dofFocus: clampPhoto(this.photo.subjectDist, PHOTO_FOCUS_MIN, PHOTO_FOCUS_MAX) });
   }
 
   private photoLastX = 0;
@@ -1479,6 +1585,14 @@ export class Game {
     p[0] += (fwd[0] * ax.fwd + right[0] * ax.strafe) * speed;
     p[2] += (fwd[2] * ax.fwd + right[2] * ax.strafe) * speed;
     p[1] += (ax.up + fwd[1] * ax.fwd) * speed;
+    // Right stick looks around without leaving Photo Mode (left stick/triggers fly).
+    const look = this.input.padRightStick();
+    if (Math.abs(look.x) > 0.15 || Math.abs(look.y) > 0.15) {
+      const lx = Math.abs(look.x) > 0.15 ? look.x : 0;
+      const ly = Math.abs(look.y) > 0.15 ? look.y : 0;
+      this.photo.yaw -= lx * 2.1 * dt;
+      this.photo.pitch = clamp(this.photo.pitch - ly * 1.5 * dt, -1.35, 1.35);
+    }
     const w = this.input.consumeWheel();
     if (w) { this.photo.fovDeg = clamp(this.photo.fovDeg + w * 2.2, 22, 100); }
     // keep the camera inside the world and above ground
@@ -1488,26 +1602,182 @@ export class Game {
     const gy = Math.max(tr.heightAt(p[0], p[2]), 0) + 0.4;
     if (p[1] < gy) p[1] = gy;
     if (p[1] > gy + 180) p[1] = gy + 180;
+    this.photo.subjectDist = this.photoSubjectDistance();
     if (this.photo.savedT > 0) this.photo.savedT -= dt;
   }
 
+  private nextGalleryId(): string {
+    try {
+      const uuid = (globalThis as any).crypto?.randomUUID?.();
+      if (uuid) return `shot-${uuid}`;
+    } catch { /* fall through */ }
+    return `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  private downloadBlob(blob: Blob, name: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  private async makePhotoThumb(blob: Blob): Promise<Blob> {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, 420 / Math.max(1, bmp.width));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * scale));
+      c.height = Math.max(1, Math.round(bmp.height * scale));
+      c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+      bmp.close?.();
+      const thumb = await new Promise<Blob | null>(resolve => c.toBlob(resolve, 'image/jpeg', 0.82));
+      if (thumb) return thumb;
+    } catch { /* fall back to the full image */ }
+    return blob;
+  }
+
   async savePhoto() {
-    if (!this.photo.active) return;
+    if (!this.photo.active || this.photo.captureBusy) return;
+    this.photo.captureBusy = true;
     try {
       this.renderNow(0, true);
       const blob = await this.renderer.capturePNG();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `rallye-${this.selection.stage}-${this.selection.car}-${Date.now()}.png`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      const now = Date.now();
+      const filename = `rallye-${this.selection.stage}-${this.selection.car}-${now}.png`;
+      this.downloadBlob(blob, filename);
       this.lastCaptureDataUrl = await blobToDataURL(blob);
+      // Also keep a small local gallery copy; download already succeeded if storage fails.
+      let stored = false;
+      try {
+        const thumb = await this.makePhotoThumb(blob);
+        const look = this.photo.look;
+        const meta = await addGalleryShot({
+          id: this.nextGalleryId(), date: now, stage: this.selection.stage, car: this.selection.car,
+          livery: this.selection.livery, width: this.renderer.internalW, height: this.renderer.internalH, size: blob.size,
+          fov: this.photo.fovDeg, exposureEv: look.exposureEv, hour: look.hour,
+          filter: PHOTO_FILTERS[look.filter] ?? 'none', shutter: look.shutter, hideCar: look.hideCar,
+          blob, thumb,
+        });
+        stored = !!meta;
+        if (stored) await this.refreshGalleryMeta();
+      } catch (e) { console.warn('[rallye] gallery save failed', e); }
       this.photo.savedT = 2.0;
-      this.ui.toast(t('photo.saved'), 'good');
+      this.ui.toast(t(stored ? 'photo.saved' : 'photo.savedNoGallery'), stored ? 'good' : 'info');
       this.ui.updatePhotoUI();
     } catch (e) {
       console.error(e);
       this.ui.toast(t('error.load'), 'bad');
+    } finally {
+      this.photo.captureBusy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ gallery
+  async refreshGalleryMeta() {
+    this.gallery = await listGalleryMetas();
+  }
+
+  private revokeGalleryThumbs() {
+    for (const u of this.galleryThumbUrls) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+    this.galleryThumbUrls = [];
+    this.galleryThumbs = {};
+  }
+
+  private clearGalleryView() {
+    if (this.galleryViewUrl) { try { URL.revokeObjectURL(this.galleryViewUrl); } catch { /* ignore */ } }
+    this.galleryViewUrl = null; this.galleryViewId = null; this.galleryViewMeta = null;
+  }
+
+  /** Drop gallery overlay state/URLs without triggering a render (for screen transitions). */
+  private resetGalleryState() {
+    this.galleryOpen = false; this.galleryBusy = false; this.galleryConfirm = null;
+    this.revokeGalleryThumbs();
+    this.clearGalleryView();
+  }
+
+  galleryViewUrlPublic(): string | null { return this.galleryViewUrl; }
+
+  async openGallery() {
+    if (this.galleryOpen) return;
+    this.galleryOpen = true; this.galleryConfirm = null; this.galleryBusy = true;
+    this.clearGalleryView();
+    this.revokeGalleryThumbs();
+    this.ui.render();
+    const metas = await listGalleryMetas();
+    const thumbs: Record<string, string> = {};
+    const urls: string[] = [];
+    for (const m of metas) {
+      try {
+        const shot = await loadGalleryShot(m.id);
+        if (shot) { const u = URL.createObjectURL(shot.thumb); thumbs[m.id] = u; urls.push(u); }
+      } catch { /* skip missing thumbnail */ }
+    }
+    if (!this.galleryOpen) { for (const u of urls) URL.revokeObjectURL(u); return; }
+    this.gallery = metas; this.galleryThumbs = thumbs; this.galleryThumbUrls = urls; this.galleryBusy = false;
+    this.ui.render();
+  }
+
+  closeGallery() {
+    if (!this.galleryOpen) return;
+    this.resetGalleryState();
+    this.ui.render();
+  }
+
+  /** B / Escape inside gallery: cancel confirmation, leave lightbox, or close the gallery. */
+  galleryBack() {
+    if (!this.galleryOpen) return;
+    if (this.galleryConfirm) { this.galleryConfirm = null; this.ui.render(); return; }
+    if (this.galleryViewId) { this.clearGalleryView(); this.ui.render(); return; }
+    this.closeGallery();
+  }
+
+  async openGalleryShot(id: string) {
+    if (!this.galleryOpen) return;
+    const shot = await loadGalleryShot(id);
+    if (!shot || !this.galleryOpen) return;
+    this.clearGalleryView();
+    this.galleryViewUrl = URL.createObjectURL(shot.blob);
+    this.galleryViewId = id;
+    this.galleryViewMeta = shot;
+    this.galleryConfirm = null;
+    this.ui.render();
+  }
+
+  closeGalleryShot() {
+    this.clearGalleryView();
+    this.galleryConfirm = null;
+    this.ui.render();
+  }
+
+  async downloadGalleryShot(id = this.galleryViewId) {
+    if (!id) return;
+    const shot = this.galleryViewId === id && this.galleryViewMeta ? this.galleryViewMeta as GalleryShot : await loadGalleryShot(id);
+    if (!shot) return;
+    this.downloadBlob(shot.blob, `rallye-${shot.stage}-${shot.car}-${shot.date}.png`);
+    this.ui.toast(t('gallery.downloaded'), 'good');
+  }
+
+  askGalleryClear() { if (this.gallery.length) { this.galleryConfirm = 'clear'; this.ui.render(); } }
+  askGalleryDelete() { if (this.galleryViewId) { this.galleryConfirm = 'delete'; this.ui.render(); } }
+  cancelGalleryConfirm() { this.galleryConfirm = null; this.ui.render(); }
+
+  async confirmGalleryAction() {
+    const action = this.galleryConfirm;
+    if (!action) return;
+    this.galleryConfirm = null;
+    if (action === 'delete' && this.galleryViewId) {
+      await deleteGalleryShot(this.galleryViewId);
+      this.clearGalleryView();
+      await this.refreshGalleryMeta();
+      this.ui.render();
+      this.ui.toast(t('gallery.deleted'), 'good');
+    } else if (action === 'clear') {
+      await clearGallery();
+      this.clearGalleryView();
+      await this.refreshGalleryMeta();
+      this.ui.render();
+      this.ui.toast(t('gallery.cleared'), 'good');
     }
   }
 
@@ -1576,34 +1846,49 @@ export class Game {
     };
   }
 
-  private buildLights(pose: { p: V3; q: Quat }, env: { headlights: boolean }, night = false): RenderLight[] {
+  private buildLights(pose: { p: V3; q: Quat }, env: { headlights: boolean }, night = false, anchor: V3 = pose.p): RenderLight[] {
     const lights: RenderLight[] = [];
-    if (!env.headlights) return lights;
-    const f = quatRotate(pose.q, [0, 0, 1]);
-    const up = quatRotate(pose.q, [0, 1, 0]);
-    // The spot attenuation in common.wgsl is tuned for these values; night beams
-    // run a touch brighter/further so the road stays readable without washing out
-    // the roadside.
-    const intensity = night ? 140 : 115;
-    const range = night ? 72 : 64;
-    for (const sx of [-0.56, 0.56]) {
-      const off = quatRotate(pose.q, [sx, 0.66, 1.95]);
-      const pos: V3 = [pose.p[0] + off[0], pose.p[1] + off[1], pose.p[2] + off[2]];
-      const dir: V3 = [f[0] - up[0] * 0.12, f[1] - up[1] * 0.12, f[2] - up[2] * 0.12];
-      lights.push({ pos, color: [1.0, 0.86, 0.64], intensity, range, dir, type: 2 });
+    if (env.headlights) {
+      const f = quatRotate(pose.q, [0, 0, 1]);
+      const up = quatRotate(pose.q, [0, 1, 0]);
+      // The spot attenuation in common.wgsl is tuned for these values; night beams
+      // run a touch brighter/further so the road stays readable without washing out
+      // the roadside.
+      const intensity = night ? 140 : 115;
+      const range = night ? 72 : 64;
+      for (const sx of [-0.56, 0.56]) {
+        const off = quatRotate(pose.q, [sx, 0.66, 1.95]);
+        const pos: V3 = [pose.p[0] + off[0], pose.p[1] + off[1], pose.p[2] + off[2]];
+        const dir: V3 = [f[0] - up[0] * 0.12, f[1] - up[1] * 0.12, f[2] - up[2] * 0.12];
+        lights.push({ pos, color: [1.0, 0.86, 0.64], intensity, range, dir, type: 2 });
+      }
     }
-    if (this.finishLamp) {
+    // Tunnel ceiling lamps: the two closest fixtures stay lit around the car
+    // both during the day and at night (their fixtures are emissive geometry).
+    const tun = this.track?.tunnel;
+    if (tun && tun.lamps.length) {
+      const near = tun.lamps
+        .map(l => ({ l, d: (l.x - anchor[0]) ** 2 + (l.y - anchor[1]) ** 2 + (l.z - anchor[2]) ** 2 }))
+        .filter(o => o.d < 36 * 36)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, Math.max(0, 5 - lights.length));
+      for (const { l } of near) {
+        lights.push({ pos: [l.x, l.y, l.z], color: [1.0, 0.8, 0.52], intensity: 135, range: 35, dir: [0, -1, 0], type: 1 });
+      }
+    }
+    if (lights.length < 6 && this.finishLamp) {
       const fl = this.finishLamp;
       for (const s of [-1, 1]) {
+        if (lights.length >= 6) break;
         lights.push({
           pos: [fl.x + fl.rx * 2.4 * s, fl.y + 5.1, fl.z + fl.rz * 2.4 * s],
           color: [1.0, 0.68, 0.4], intensity: 170, range: 32, dir: [0, -1, 0], type: 1,
         });
       }
-    } else if (this.finishLampStart) {
+    } else if (lights.length < 6 && this.finishLampStart) {
       lights.push({ pos: [this.finishLampStart.x, this.finishLampStart.y + 5.2, this.finishLampStart.z], color: [1.0, 0.68, 0.4], intensity: 150, range: 28, dir: [0, -1, 0], type: 1 });
     }
-    return lights;
+    return lights.slice(0, 6);
   }
 
   private timeAbs = 0;
@@ -1615,9 +1900,12 @@ export class Game {
     if (!this.track || !this.world) return;
     const tr = this.track, def = tr.def;
     const tod = this.timeOfDayFor(def.id);
-    const env = stageEnv(def, tod);
-    const night = tod === 'night';
-    const weather = weatherProfile(def.id, night);
+    const raceNight = tod === 'night';
+    // Photo Mode uses a photo-only environment/clock; gameplay day/night is untouched.
+    const pe = this.photo.active ? photoEnv(def, this.photo.look.hour) : null;
+    const env = pe ? pe.env : stageEnv(def, tod);
+    const night = pe ? pe.night : raceNight;
+    const weather = weatherProfile(def.id, raceNight);
     const aspect = this.cssW / Math.max(1, this.cssH);
     const q = QUALITY[this.settings.quality];
     let camera: CameraState;
@@ -1645,6 +1933,7 @@ export class Game {
       if (!this.menuPose) this.refreshMenuPose();
       camera = this.menuCamera(aspect);
     }
+    if (this.photo.active) this.photo.subjectDist = this.photoSubjectDistance();
 
     if (isRace && this.vehicle) {
       const v = this.vehicle;
@@ -1657,7 +1946,8 @@ export class Game {
         wipers: this.race.wipers.angles,
       };
       ghost = this.ghostCar();
-      lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
+      lights = this.buildLights({ p: pose.p, q: pose.q }, env, night, camera.pos);
+      if (this.photo.active && this.photo.look.hideCar) lights = lights.filter(l => l.type !== 2);
       dirt = this.race.dirt; speedNorm = clamp(Math.abs(v.telemetry.speed) / 42, 0, 1); braking = clamp(v.brake, 0, 1);
       stageTime = this.race.elapsed; noBlur = this.photo.active || this.race.phase === 'countdown';
     } else if (isRecap && recapSample) {
@@ -1667,7 +1957,7 @@ export class Game {
         wheels: [0, 1, 2, 3].map(i => ({ steer: 0, spin: sp.wheelSpin[i] })),
         travel: sp.travel,
       };
-      lights = this.buildLights({ p: sp.p, q: sp.q }, env, night);
+      lights = this.buildLights({ p: sp.p, q: sp.q }, env, night, camera.pos);
       dirt = 0.22; speedNorm = clamp(sp.speed / 42, 0, 1); braking = clamp(sp.brake, 0, 1);
       stageTime = sp.t; noBlur = true;
     } else {
@@ -1676,7 +1966,7 @@ export class Game {
         modelId: carId, livery, p: pose.p, q: pose.q, steer: 0.22,
         wheels: [0, 1, 2, 3].map(() => ({ steer: 0, spin: 0 })),
       };
-      lights = this.buildLights({ p: pose.p, q: pose.q }, env, night);
+      lights = this.buildLights({ p: pose.p, q: pose.q }, env, night, camera.pos);
       snow = env.snowfall * q.weatherMul * 0.75; dust = env.dustMotes * q.weatherMul; rain = weather.rain * q.weatherMul * 0.75;
     }
 
@@ -1689,14 +1979,22 @@ export class Game {
       camera, aspect, env, stage: def, snowLineY,
       time: this.photo.active ? this.photo.frozenTime : this.timeAbs,
       stageTime, startS: tr.startS, finishS: tr.finishS,
-      car: player, ghost, dirt, speedNorm: noBlur && this.photo.active ? 0 : speedNorm, braking,
+      car: this.photo.active && this.photo.look.hideCar ? null : player, ghost, dirt, speedNorm: noBlur && this.photo.active ? 0 : speedNorm, braking,
       headlights: env.headlights && (this.screen === 'race' || this.screen === 'title' || this.screen === 'garage' || isRecap),
       lights, particles: this.particles, weatherSnow: snow, weatherDust: dust, weatherRain: rain, noSpeedBlur: noBlur,
       rain: weather.rain, mist: weather.mist, wipers: isRace ? this.race.wipers : null,
+      tunnel: tr.tunnel ? { points: tr.tunnel.points as [V3, V3, V3, V3], radius: 7.4, startS: tr.tunnel.startS, endS: tr.tunnel.endS } : null,
+      skid: this.screen === 'race' ? { data: this.skid.data, count: this.skid.count } : null,
       interiorView, night,
       mirror: interiorView ? { anchor: views.mirror, eye: views.eye } : null,
       windshield: interiorView ? this.race.windshield.impacts : null,
       windshieldFx: this.settings.windshieldFx,
+      photo: this.photo.active ? {
+        exposureEv: this.photo.look.exposureEv, filter: this.photo.look.filter,
+        dof: this.photo.look.dof, focusDist: this.photo.look.dofFocus, dofStrength: this.photo.look.dofStrength,
+        shutter: this.photo.look.shutter, speed: this.photo.motionSpeed, motion: this.photo.motionDir,
+        subjectDist: this.photo.subjectDist, hideCar: this.photo.look.hideCar,
+      } : null,
     };
     this.renderer.render(frame);
   }
@@ -1799,7 +2097,12 @@ export class Game {
     return {
       screen: this.screen, mode: this.mode, stage: this.selection.stage, car: this.selection.car, livery: this.selection.livery, difficulty: this.selection.difficulty,
       paused: this.paused, settingsOpen: this.settingsOpen, photo: this.photo.active, photoHidden: this.photo.hideUI,
+      photoLook: this.photo.active ? { ...this.photo.look, fov: this.photo.fovDeg } : null,
+      subjectDist: +this.photo.subjectDist.toFixed(2), motionSpeed: +this.photo.motionSpeed.toFixed(2),
+      galleryOpen: this.galleryOpen, galleryCount: this.gallery.length, galleryView: this.galleryViewId, galleryConfirm: this.galleryConfirm,
       phase: this.race.phase, elapsed: this.race.elapsed, finishTime: this.race.finishTime, finished: this.race.finished,
+      splitIndex: this.race.splitIndex, splitDelta: this.race.splitDeltaText ? { text: this.race.splitDeltaText, cls: this.race.splitDeltaCls } : null,
+      skidSegments: this.skid.count, tunnel: this.track?.tunnel ? { startS: this.track.tunnel.startS, endS: this.track.tunnel.endS } : null,
       s: tel?.s ?? 0, finishS: tr?.finishS ?? 0, startS: tr?.startS ?? 0, lateral: tel?.lateral ?? 0,
       speedKmh: (tel?.speed ?? 0) * 3.6, gear: tel?.gear ?? 1, rpm: tel?.rpm ?? 0, redline: v?.cfg.redline ?? 0,
       throttle: tel?.throttle ?? 0, brake: tel?.brake ?? 0, steer: tel?.steer ?? 0, handbrake: tel?.handbrake ?? 0,
@@ -1876,11 +2179,46 @@ export class Game {
         if (opts.yaw != null) g.photo.yaw = opts.yaw;
         if (opts.pitch != null) g.photo.pitch = opts.pitch;
         if (opts.fov != null) g.photo.fovDeg = opts.fov;
-        if (opts.hideUI) { g.photo.hideUI = true; g.ui.updatePhotoUI(); }
+        const lookKeys = ['exposureEv', 'hour', 'filter', 'dof', 'dofFocus', 'dofStrength', 'shutter', 'hideCar'] as const;
+        const patch: any = {};
+        for (const k of lookKeys) if (opts[k] !== undefined) patch[k] = opts[k];
+        if (Object.keys(patch).length) g.photo.look = clampPhotoSettings({ ...g.photo.look, ...patch });
+        if (opts.hideUI !== undefined) g.photo.hideUI = !!opts.hideUI;
+        g.ui.updatePhotoUI();
         return g.photo.active;
       },
       closePhoto: () => g.exitPhoto(),
-      capture: async () => { g.photo.active && g.renderNow(0, true); const blob = await g.renderer.capturePNG(); const dataUrl = await blobToDataURL(blob); g.lastCaptureDataUrl = dataUrl; return { dataUrl, size: blob.size, width: g.renderer.internalW, height: g.renderer.internalH }; },
+      photo: () => ({ ...g.photo.look, fov: g.photo.fovDeg, subjectDist: g.photo.subjectDist, motionSpeed: g.photo.motionSpeed, hideUI: g.photo.hideUI, captureBusy: g.photo.captureBusy }),
+      setPhoto: (patch: any = {}) => {
+        if (!g.photo.active) return null;
+        if (patch.fov != null) g.photo.fovDeg = clamp(Number(patch.fov), 22, 100);
+        g.setPhotoLook(patch);
+        return { ...g.photo.look, fov: g.photo.fovDeg };
+      },
+      resetPhoto: () => g.resetPhotoLook(),
+      focusPhoto: () => g.focusPhotoOnCar(),
+      savePhoto: () => g.savePhoto(),
+      capture: async () => { if (g.photo.active) g.renderNow(0, true); const blob = await g.renderer.capturePNG(); const dataUrl = await blobToDataURL(blob); g.lastCaptureDataUrl = dataUrl; return { dataUrl, size: blob.size, width: g.renderer.internalW, height: g.renderer.internalH }; },
+      openGallery: () => g.openGallery(),
+      closeGallery: () => g.closeGallery(),
+      galleryMetas: () => g.gallery.slice(),
+      openGalleryShot: (id: string) => g.openGalleryShot(id),
+      closeGalleryShot: () => g.closeGalleryShot(),
+      downloadGalleryShot: (id?: string) => g.downloadGalleryShot(id),
+      deleteGalleryShot: (id: string) => { g.galleryViewId = id; g.galleryViewMeta = null; g.galleryConfirm = 'delete'; return g.confirmGalleryAction(); },
+      clearGalleryAll: () => { g.galleryConfirm = 'clear'; return g.confirmGalleryAction(); },
+      refreshGallery: () => g.refreshGalleryMeta(),
+      setTestPad: (pad: any) => {
+        if (!pad) { g.input.setTestPad(null); return; }
+        const buttons = (pad.buttons ?? []).map((b: any) => typeof b === 'object'
+          ? { pressed: !!b.pressed, touched: !!b.pressed, value: b.value ?? (b.pressed ? 1 : 0) }
+          : { pressed: !!b, touched: !!b, value: b ? 1 : 0 });
+        g.input.setTestPad({
+          id: 'Xbox Test Pad (STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard', timestamp: 0,
+          axes: pad.axes ?? [0, 0, 0, 0], buttons,
+          vibrationActuator: undefined,
+        } as unknown as Gamepad);
+      },
       setLanguage: (l: LangSetting) => g.changeSetting('lang', l),
       setQuality: (q: QualityId) => g.changeSetting('quality', q),
       setSetting: (k: string, v: any) => g.changeSetting(k, v),
